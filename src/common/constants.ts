@@ -353,5 +353,18 @@ export const FileMap: Record<
 	// the same file. Retire stealth-glide.* from the server once 1.1.7 is gone.
 	['client-tweaks']: {
 		extractPath: '.'
+	},
+	// Wyvern's Leap (the Survival double jump) terrain data for the continents:
+	// doublejump/<map>.djs (tiled DJS2, see DoubleJumpSurface.h in the server
+	// tree), which the client-tweaks DLL reads a few tiles at a time. A map with
+	// no file refuses the air jump. It is a pack of its own so DLL updates stay
+	// small and this one downloads only when the data is regenerated (after an
+	// mmaps rebuild). The small maps (battlegrounds, arenas) still ride inside
+	// client-tweaks.zip, beside the DLL.
+	//
+	// Mandatory, Centurion only: the talent exists nowhere else.
+	['doublejump-data']: {
+		extractPath: '.',
+		realms: ['centurion', 'centurion_dev']
 	}
 };
