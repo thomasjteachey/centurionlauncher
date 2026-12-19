@@ -6,6 +6,7 @@ import fs from 'fs-extra';
 import Preferences from '~main/modules/preferences';
 import { isNotUndef } from '~common/utils';
 import Logger from '~main/modules/logger';
+import { retireCenturionAddons } from '~main/modules/retiredAddons';
 import Updater from '~main/modules/updater';
 import {
         DEFAULT_AZEROTHCORE_REALMLIST,
@@ -320,6 +321,9 @@ export const patchConfig = async () => {
 	}
 
 	await removeRealmlistOverrides(clientDir);
+	await retireCenturionAddons(clientDir).catch(e =>
+		Logger.log(`Retired addons: cleanup failed: ${e}`)
+	);
 	await fs.ensureDir(path.join(clientDir, 'WTF'));
 
 	const configPath = path.join(clientDir, 'WTF', 'Config.wtf');
