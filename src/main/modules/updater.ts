@@ -10,9 +10,11 @@ import yauzl from 'yauzl-promise';
 import { getMainWindow } from '~main/index';
 import { formatDuration, formatFileSize } from '~common/utils';
 import {
+	activeOptionalPatches,
 	DEFAULT_LAUNCHER_UPDATE_URL,
 	DEFAULT_REALM_ID,
 	FileMap,
+	sharedPatchFiles,
 	type RealmId
 } from '~common/constants';
 
@@ -22,6 +24,7 @@ import Observable from './observable';
 import resumableFetch, { type FetchProgress } from './resumableFetch';
 import { getCompatibilityRuntime } from './compatibility';
 import updateFetch from './updateFetch';
+import { removeRetiredPatches } from './retiredPatches';
 import {
 	migrateRenamedPatch,
 	removePatchFiles,
@@ -402,6 +405,28 @@ const extractArchiveWithRetry = async (
 };
 
 
+const normalisePatchFile = (file: string) => file.replace(/\\/g, '/').toLowerCase();
+
+/** The FileMap keys the client should have for these toggles and realm. */
+const patchesInUse = (optionalPatches: string[], realmKey: RealmId) => {
+        const active = activeOptionalPatches(optionalPatches);
+        return Object.entries(FileMap)
+                .filter(
+                        ([name, meta]) =>
+                                (!meta.optional || active.includes(name)) &&
+                                (!meta.realms || meta.realms.includes(realmKey))
+                )
+                .map(([name]) => name);
+};
+
+// Shown on the Play screen for bestEffort patches that are on but not in the
+// client, so the player knows why the mod does nothing.
+const blockedMessage = (blocked: string[]) =>
+        blocked.length === 0
+                ? undefined
+                : `${blocked.join(', ')} could not be installed, most likely blocked by your antivirus. ` +
+                  'Allow it in Windows Security, then use Force update in Settings.';
+
 type UpdaterState =
         | 'needsValidation'
         | 'verifying'
@@ -469,9 +494,16 @@ class UpdaterClass extends Observable<UpdaterStatus> {
 		clientDir: string,
 		name: string,
 		meta: (typeof FileMap)[string],
-		version: string | undefined
+		version: string | undefined,
+		inUse: string[]
 	) => {
-		const files = [...(this.#fileCache[name] ?? []), ...(meta.files ?? [])];
+		// A file a patch in use installs under the same name (version.dll, for
+		// Lumenveil and WowPadX) is that patch's now: moving it would take the
+		// other mod out of the client and file its DLL in this patch's cache.
+		const claimed = this.#filesInUse(inUse, meta.extractPath);
+		const files = [...(this.#fileCache[name] ?? []), ...(meta.files ?? [])].filter(
+			file => !claimed.has(normalisePatchFile(file))
+		);
 		if (files.length === 0) return;
 
 		const cachePath = path.join(
@@ -498,6 +530,47 @@ class UpdaterClass extends Observable<UpdaterStatus> {
 				'error',
 				error
 			);
+		}
+	};
+
+	#filesInUse = (inUse: string[], extractPath: string) => {
+		const claimed = new Set<string>();
+		for (const name of inUse) {
+			const meta = FileMap[name];
+			if (!meta || meta.extractPath !== extractPath) continue;
+			for (const file of [...(this.#fileCache[name] ?? []), ...(meta.files ?? [])]) {
+				claimed.add(normalisePatchFile(file));
+			}
+		}
+		return claimed;
+	};
+
+	/**
+	 * For a patch in use whose cached version is current: a file it shares with
+	 * another optional patch may still hold that patch's copy (the player just
+	 * switched from Lumenveil to WowPadX or back). Such a copy is deleted, so
+	 * the usual missing-file path puts this patch's own back from its cache.
+	 */
+	#reclaimSharedFiles = async (
+		clientDir: string,
+		name: string,
+		meta: (typeof FileMap)[string],
+		cachePath: string | undefined
+	) => {
+		for (const file of sharedPatchFiles(name)) {
+			const onDisk = path.join(clientDir, meta.extractPath, file);
+			if (!(await fs.pathExists(onDisk))) continue;
+			const cached = cachePath ? path.join(cachePath, file) : undefined;
+			try {
+				if (cached && (await fs.pathExists(cached))) {
+					const [a, b] = await Promise.all([fs.readFile(onDisk), fs.readFile(cached)]);
+					if (a.equals(b)) continue;
+				}
+				await fs.remove(onDisk);
+				Logger.log(`${file} in the client is not ${name}'s copy; replacing it.`);
+			} catch (e) {
+				Logger.log(`Failed to check ${file} for ${name}`, 'error', e);
+			}
 		}
 	};
 
@@ -539,6 +612,21 @@ class UpdaterClass extends Observable<UpdaterStatus> {
 		}
 	};
 
+	// Lumenveil and WowPadX are no longer offered: delete what they left in
+	// the client (retiredPatches.ts). Runs before verification, like the
+	// rename migration, and saves the cache straight away.
+	#removeRetiredPatches = async (clientDir: string) => {
+		try {
+			const changed = await removeRetiredPatches(clientDir, {
+				versions: this.#versionCache,
+				files: this.#fileCache
+			});
+			if (changed) await this.#saveCache(clientDir);
+		} catch (e) {
+			Logger.log('Failed to remove retired patches', 'error', e);
+		}
+	};
+
 	#saveCache = async (clientDir: string) => {
 		await fs.ensureDir(path.join(clientDir, '.launcher'));
 
@@ -574,6 +662,22 @@ class UpdaterClass extends Observable<UpdaterStatus> {
 
 	invalidate() {
 		this.status = { state: 'needsValidation' };
+	}
+
+	/**
+	 * Forgets that a patch is installed, so the next verify downloads it again.
+	 * Used once antivirus is told to leave a bestEffort patch alone, since its
+	 * recorded version would otherwise keep the missing files from returning.
+	 */
+	async forgetPatch(name: string) {
+		const { clientDir } = Preferences.data;
+		if (!clientDir) return;
+		if (this.status?.state === 'verifying' || this.status?.state === 'updating') return;
+		await this.#loadCache(clientDir);
+		delete this.#versionCache[name];
+		delete this.#fileCache[name];
+		await this.#saveCache(clientDir);
+		this.invalidate();
 	}
 
 	async verify() {
@@ -622,9 +726,12 @@ class UpdaterClass extends Observable<UpdaterStatus> {
 
                         await this.#loadCache(clientDir);
                         await this.#migrateRenamedPatches(clientDir);
+                        await this.#removeRetiredPatches(clientDir);
                         let toDownload = 0;
+                        const blocked: string[] = [];
 
                         const verificationEntries = Object.entries(FileMap);
+                        const inUse = patchesInUse(optionalPatches, realmKey);
                         const totalVerificationEntries = verificationEntries.length;
                         let processedVerificationEntries = 0;
 
@@ -657,16 +764,18 @@ class UpdaterClass extends Observable<UpdaterStatus> {
                                                 : undefined;
                                 let cachePath = getCachePath();
 
-                                const isOptionalEnabled =
-                                        !meta.optional || optionalPatches.includes(name);
-                                const isRealmEnabled =
-                                        !meta.realms || meta.realms.includes(realmKey);
-                                const shouldUse = isOptionalEnabled && isRealmEnabled;
+                                const shouldUse = inUse.includes(name);
 
                                 if (!shouldUse) {
                                         // Only what is still in the client moves, one file at a time, so a
                                         // cached copy survives any number of runs with the patch off.
-                                        await this.#stowUnusedPatch(clientDir, name, meta, cachedVersion);
+                                        await this.#stowUnusedPatch(
+                                                clientDir,
+                                                name,
+                                                meta,
+                                                cachedVersion,
+                                                inUse
+                                        );
                                         if (meta.removeWhenUnused) {
                                                 try {
                                                         const removed = await removePatchFiles(
@@ -812,12 +921,26 @@ class UpdaterClass extends Observable<UpdaterStatus> {
                                 let downloadReason: 'missing' | 'update' | 'metadata' = 'update';
 
                                 if (cachedVersion === version) {
+                                        await this.#reclaimSharedFiles(clientDir, name, meta, cachePath);
+                                }
+
+                                if (cachedVersion === version) {
                                         if (await hasAllFiles()) {
                                                 this.#pendingInvalidations.delete(name);
                                                 continue;
                                         }
 
                                         if (await restoreFromCache()) {
+                                                this.#pendingInvalidations.delete(name);
+                                                continue;
+                                        }
+
+                                        if (meta.bestEffort) {
+                                                Logger.log(
+                                                        `Files of ${name} are missing at ${version}, most likely removed by antivirus. Not downloading them again; Force update retries.`,
+                                                        'warning'
+                                                );
+                                                blocked.push(displayName);
                                                 this.#pendingInvalidations.delete(name);
                                                 continue;
                                         }
@@ -882,7 +1005,7 @@ class UpdaterClass extends Observable<UpdaterStatus> {
 			this.status =
 				toDownload !== 0
 					? { state: 'updateAvailable', message: formatFileSize(toDownload) }
-					: { state: 'upToDate', progress: 1 };
+					: { state: 'upToDate', progress: 1, message: blockedMessage(blocked) };
 		} catch (e) {
 			const message =
 				e instanceof Error ? e.message : 'Unexpected error occurred';
@@ -914,6 +1037,7 @@ class UpdaterClass extends Observable<UpdaterStatus> {
 				return;
 			}
 
+			const blocked: string[] = [];
 			const downloadsDir = path.join(Preferences.userDataDir, 'downloads');
 			Logger.log(`Removing stale downloads from "${downloadsDir}"...`);
 			await fs.remove(downloadsDir);
@@ -925,12 +1049,9 @@ class UpdaterClass extends Observable<UpdaterStatus> {
 				message: 'Preparing files...'
 			};
 
+                        const inUse = patchesInUse(optionalPatches, realmKey);
                         for (const [name, meta] of Object.entries(FileMap)) {
-                                const isOptionalEnabled =
-                                        !meta.optional || optionalPatches.includes(name);
-                                const isRealmEnabled =
-                                        !meta.realms || meta.realms.includes(realmKey);
-                                const shouldUse = isOptionalEnabled && isRealmEnabled;
+                                const shouldUse = inUse.includes(name);
                                 const shouldCache = !!meta.optional || !!meta.realms;
 
                                 if (!shouldUse) {
@@ -942,7 +1063,8 @@ class UpdaterClass extends Observable<UpdaterStatus> {
                                                 clientDir,
                                                 name,
                                                 meta,
-                                                this.#versionCache[name]
+                                                this.#versionCache[name],
+                                                inUse
                                         );
                                         if (force) {
                                                 delete this.#versionCache[name];
@@ -954,6 +1076,46 @@ class UpdaterClass extends Observable<UpdaterStatus> {
                                 if (this.#versionCache[name] && !force && !this.#pendingInvalidations.has(name))
                                         continue;
 
+                                if (meta.bestEffort) {
+                                        try {
+                                                await this.#installPatch(clientDir, name, meta, shouldCache);
+                                        } catch (e) {
+                                                // Recorded as installed, so the next verify reports the
+                                                // missing files instead of downloading them on every run.
+                                                Logger.log(
+                                                        `Failed to install ${name}, most likely blocked by antivirus. Continuing without it.`,
+                                                        'warning',
+                                                        e
+                                                );
+                                                blocked.push(meta.label ?? name);
+                                                this.#fileCache[name] = [...(meta.files ?? [])];
+                                                this.#versionCache[name] = await fetchVersion(
+                                                        `${remoteName(name)}.version`
+                                                ).catch(() => 'failed');
+                                                this.#pendingInvalidations.delete(name);
+                                                await this.#saveCache(clientDir);
+                                        }
+                                        continue;
+                                }
+
+                                await this.#installPatch(clientDir, name, meta, shouldCache);
+			}
+
+			this.status = { state: 'upToDate', progress: 1, message: blockedMessage(blocked) };
+		} catch (e) {
+			const message =
+				e instanceof Error ? e.message : 'Unexpected error occurred';
+			Logger.log(`Update failed: ${message}`, 'error', e);
+                        this.status = { state: 'failed', message };
+                }
+        }
+
+	#installPatch = async (
+		clientDir: string,
+		name: string,
+		meta: (typeof FileMap)[string],
+		shouldCache: boolean
+	) => {
 				Logger.log(`Downloading ${name} files...`);
 				const file = await fetchFile(`${remoteName(name)}.zip`, (p: FetchProgress) => {
 					const progress =
@@ -1014,16 +1176,7 @@ class UpdaterClass extends Observable<UpdaterStatus> {
                                 }
 
                                 await this.#saveCache(clientDir);
-			}
-
-			this.status = { state: 'upToDate', progress: 1 };
-		} catch (e) {
-			const message =
-				e instanceof Error ? e.message : 'Unexpected error occurred';
-			Logger.log(`Update failed: ${message}`, 'error', e);
-                        this.status = { state: 'failed', message };
-                }
-        }
+	};
 
         async ensureRealmPatchesFor(realmKey: RealmId) {
                 const { clientDir } = Preferences.data;

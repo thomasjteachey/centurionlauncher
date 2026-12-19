@@ -35,11 +35,14 @@ export const launcherRouter = createTRPCRouter({
 
 		Logger.log('Launching WoW...');
 		const runtime = await getCompatibilityRuntime();
+		const env = { ...process.env };
+
 		let gameProcess;
 		try {
 			gameProcess = spawn(clientPath, {
 				cwd: clientDir,
-				detached: !reopenLauncher
+				detached: !reopenLauncher,
+				env
 			});
 			await new Promise<void>((resolve, reject) => {
 				gameProcess.once('spawn', resolve);

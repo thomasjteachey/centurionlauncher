@@ -12,6 +12,10 @@ files:
   - '!{.eslintignore,.eslintrc.cjs,.prettierignore,.prettierrc.yaml,dev-app-update.yml,CHANGELOG.md,README.md}'
   - '!{.env,.env.*,.npmrc,pnpm-lock.yaml}'
   - '!{tsconfig.json,tsconfig.node.json,tsconfig.web.json}'
+  - '!*.tsbuildinfo'
+  # The legacy build's work tree and output; packing them tripled the exe.
+  - '!.legacy-build/**'
+  - '!dist-legacy/**'
 asarUnpack:
   - resources/**
 npmRebuild: false

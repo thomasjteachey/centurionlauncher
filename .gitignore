@@ -4,3 +4,5 @@ out
 *.log*
 .env
 updater
+.legacy-build
+dist-legacy

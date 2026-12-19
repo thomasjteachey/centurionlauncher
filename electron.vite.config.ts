@@ -13,6 +13,12 @@ const alias = {
 export default defineConfig({
 	main: {
 		resolve: { alias },
+		define: {
+			// '' for the main build; 'legacy' from scripts/build-legacy.ps1.
+			__LAUNCHER_CHANNEL__: JSON.stringify(
+				process.env.CENTURION_LAUNCHER_CHANNEL ?? ''
+			)
+		},
 		plugins: [externalizeDepsPlugin()]
 	},
 	preload: {

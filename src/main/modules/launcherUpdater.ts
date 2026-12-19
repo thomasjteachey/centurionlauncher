@@ -13,8 +13,15 @@ import resumableFetch, { type FetchProgress } from './resumableFetch';
 import { getCompatibilityRuntime } from './compatibility';
 import updateFetch from './updateFetch';
 
-const LAUNCHER_VERSION_FILE = 'centurionlauncher.version';
-const LAUNCHER_ARCHIVE_FILE = 'centurionlauncher.zip';
+// Set at build time by electron.vite.config.ts. The legacy build (Electron 22,
+// for Windows 7/8/8.1) updates from its own files, so it never replaces itself
+// with the main build, which cannot start on those systems.
+declare const __LAUNCHER_CHANNEL__: string;
+const LAUNCHER_FILE_STEM = __LAUNCHER_CHANNEL__
+	? `centurionlauncher-${__LAUNCHER_CHANNEL__}`
+	: 'centurionlauncher';
+const LAUNCHER_VERSION_FILE = `${LAUNCHER_FILE_STEM}.version`;
+const LAUNCHER_ARCHIVE_FILE = `${LAUNCHER_FILE_STEM}.zip`;
 const LAUNCHER_EXECUTABLE_FILE = 'CenturionLauncher.exe';
 
 const resolveLauncherUrl = (fileName: string) => {

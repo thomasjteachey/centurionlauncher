@@ -105,6 +105,9 @@ const LaunchPanel = () => {
 			helperText: (
 				<div className="-mb-2">
 					<p>Everything up to date!</p>
+					{status.message && (
+						<p className="text-xs text-secondary">{status.message}</p>
+					)}
 				</div>
 			)
 		},

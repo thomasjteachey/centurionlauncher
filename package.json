@@ -1,6 +1,6 @@
 {
 	"name": "centurion-launcher",
-	"version": "1.1.26",
+	"version": "1.1.32",
 	"description": "An Electron application for launching and updating CenturionWoW client",
 	"author": "CenturionPvP",
 	"main": "./out/main/index.js",
@@ -14,7 +14,8 @@
 		"clean:dist": "node -e \"require('fs').rmSync('dist', { recursive: true, force: true })\"",
 		"pack": "electron-builder --config",
 		"package:download": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/create-download-zip.ps1",
-		"dist": "npm run clean:dist && tsc && npm run build && npm run pack && npm run package:download"
+		"dist": "npm run clean:dist && tsc && npm run build && npm run pack && npm run package:download",
+		"dist:legacy": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-legacy.ps1"
 	},
 	"dependencies": {
 		"@electron-toolkit/preload": "^1.0.3",

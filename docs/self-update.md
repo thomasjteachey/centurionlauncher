@@ -51,3 +51,26 @@ For a manual-update release, update the version in `package.json` to match the v
 published in `centurionlauncher.version`. The Windows replacement helper records the
 published server version automatically, but a manually replaced executable relies on
 its embedded package version.
+
+## Legacy build (Windows 7, 8, 8.1)
+
+Electron 23 and newer cannot start on Windows 7/8/8.1: the main launcher fails with
+"The procedure entry point DiscardVirtualMemory could not be located". The legacy build
+is the same source on Electron 22, the last version that supports those systems.
+
+```text
+npm run dist:legacy      -> dist-legacy/centurionlauncher-legacy.zip
+```
+
+It builds in `.legacy-build/` (its own node_modules), so the main build is untouched.
+The legacy launcher updates itself from its own pair of files and never pulls the main
+build, which would not start on the player's system:
+
+```text
+https://centurionpvp.com/downloads/centurionlauncher-legacy.version
+https://centurionpvp.com/downloads/centurionlauncher-legacy.zip
+```
+
+Publish it the same way as the main build: upload the ZIP first, then write the version
+number into `centurionlauncher-legacy.version`. Rebuild and republish it whenever a main
+release matters to players on old Windows.

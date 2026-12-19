@@ -161,6 +161,30 @@ export const FileMap: Record<
 		 * installs patch-F.MPQ.
 		 */
 		files?: string[];
+		/**
+		 * The patch ships files antivirus may refuse to write or quarantine
+		 * afterwards. Failing to install it never fails the update, and files
+		 * missing at the version already installed are reported on the Play
+		 * screen rather than downloaded again on every verify, where they would
+		 * only be removed again. Force update tries again.
+		 */
+		bestEffort?: true;
+		/**
+		 * Paths, relative to the client folder, that the patch's "Allow in
+		 * Windows Defender" button excludes. Keep them as narrow as possible:
+		 * nothing at an excluded path is scanned.
+		 */
+		defenderExclude?: string[];
+		/** Shown in place of the description while the toggle is on. */
+		enabledHint?: string;
+		/**
+		 * Optional patches that cannot be on at the same time as this one,
+		 * because both install a file under the same name (Lumenveil and WowPadX,
+		 * both retired, each brought their own version.dll). Turning this one on
+		 * turns those off.
+		 * Declaring it on one side is enough.
+		 */
+		conflictsWith?: string[];
 	}
 > = {
 	['addons']: { extractPath: 'Interface/Addons' },
@@ -367,4 +391,41 @@ export const FileMap: Record<
 		extractPath: '.',
 		realms: ['centurion', 'centurion_dev']
 	}
+};
+
+export const optionalPatchesConflict = (a: string, b: string) =>
+	a !== b &&
+	(!!FileMap[a]?.conflictsWith?.includes(b) || !!FileMap[b]?.conflictsWith?.includes(a));
+
+/**
+ * The optional patches that are actually used. The toggles turn conflicting
+ * patches off, but a preference saved by hand or by an older launcher can name
+ * both; the one turned on last (later in the list) wins.
+ */
+export const activeOptionalPatches = (enabled: string[]) => {
+	const active: string[] = [];
+	for (const name of [...enabled].reverse()) {
+		if (active.some(other => optionalPatchesConflict(name, other))) continue;
+		active.push(name);
+	}
+	return active.reverse();
+};
+
+/**
+ * Files this patch declares that another optional patch also installs at the
+ * same path (as version.dll was for the retired Lumenveil and WowPadX). On disk such a file
+ * belongs to whichever patch is in use.
+ */
+export const sharedPatchFiles = (name: string) => {
+	const meta = FileMap[name];
+	if (!meta?.optional || !meta.files) return [];
+	return meta.files.filter(file =>
+		Object.entries(FileMap).some(
+			([other, otherMeta]) =>
+				other !== name &&
+				otherMeta.optional &&
+				otherMeta.extractPath === meta.extractPath &&
+				otherMeta.files?.some(f => f.toLowerCase() === file.toLowerCase())
+		)
+	);
 };
