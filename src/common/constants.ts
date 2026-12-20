@@ -185,6 +185,12 @@ export const FileMap: Record<
 		 * Declaring it on one side is enough.
 		 */
 		conflictsWith?: string[];
+		/**
+		 * Optional patches that, while on, keep this mandatory patch out of the
+		 * client (its files are stowed in the cache, so turning that patch off
+		 * again puts them back without a download). There is no toggle for it.
+		 */
+		skipWhenUsing?: string[];
 	}
 > = {
 	['addons']: { extractPath: 'Interface/Addons' },
@@ -338,15 +344,18 @@ export const FileMap: Record<
 	// Each map carries a CRC of the stock diffuse it was made from, and the DLL
 	// skips one whose texture differs, so HD Textures / Alt World players keep
 	// the generated maps on the art those packs replace. Without the pack the
-	// DLL makes its maps on the GPU; this only adds better ones. Exclusive
-	// with Alt World (owner's call): its textures fail the CRC check anyway.
+	// DLL makes its maps on the GPU; this only adds better ones.
+	//
+	// Always installed, with no toggle (owner's call, 2026-12-20), except while
+	// Alt World is on: its textures fail the CRC check anyway, so the pack is
+	// stowed in the cache then and comes back when Alt World is turned off.
+	// Launchers 1.1.33-1.1.34 showed it as an optional toggle; a saved
+	// 'normal-maps' in optionalPatches is ignored now.
 	['normal-maps']: {
 		extractPath: 'Data',
-		optional: true,
 		label: 'Normal Maps',
-		description: 'Prebuilt terrain normal maps for Centurion Graphics',
 		files: ['patch-P.MPQ'],
-		conflictsWith: ['world-terrain']
+		skipWhenUsing: ['world-terrain']
 	},
 	// Reznik's world art (patch-Y.MPQ), lifted from his client patches: his
 	// versions of World, Tileset, Dungeons and Environments textures, his
@@ -376,8 +385,7 @@ export const FileMap: Record<
 		optional: true,
 		label: 'Alt World',
 		description: "Reznik's world textures, models, skyboxes and lighting",
-		removeWhenUnused: ['patch-Y.MPQ'],
-		conflictsWith: ['normal-maps']
+		removeWhenUnused: ['patch-Y.MPQ']
 	},
 	// Client-side fixes: vanilla stealth movement speed, and stopping spell
 	// animations from destroying melee swing animations.
@@ -421,7 +429,10 @@ export const optionalPatchesConflict = (a: string, b: string) =>
  */
 export const activeOptionalPatches = (enabled: string[]) => {
 	const active: string[] = [];
+	// Only real toggles: a key that stopped being optional (normal-maps) must
+	// not knock out a toggle it used to conflict with.
 	for (const name of [...enabled].reverse()) {
+		if (!FileMap[name]?.optional) continue;
 		if (active.some(other => optionalPatchesConflict(name, other))) continue;
 		active.push(name);
 	}

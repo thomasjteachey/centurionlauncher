@@ -414,6 +414,7 @@ const patchesInUse = (optionalPatches: string[], realmKey: RealmId) => {
                 .filter(
                         ([name, meta]) =>
                                 (!meta.optional || active.includes(name)) &&
+                                !meta.skipWhenUsing?.some(other => active.includes(other)) &&
                                 (!meta.realms || meta.realms.includes(realmKey))
                 )
                 .map(([name]) => name);
@@ -748,7 +749,7 @@ class UpdaterClass extends Observable<UpdaterStatus> {
                                         message: `Looking for updates... (${displayName})`
                                 };
 
-                                const shouldCache = !!meta.optional || !!meta.realms;
+                                const shouldCache = !!meta.optional || !!meta.realms || !!meta.skipWhenUsing;
                                 const cachedVersion = this.#versionCache[name];
 
                                 let version = cachedVersion;
@@ -1052,7 +1053,7 @@ class UpdaterClass extends Observable<UpdaterStatus> {
                         const inUse = patchesInUse(optionalPatches, realmKey);
                         for (const [name, meta] of Object.entries(FileMap)) {
                                 const shouldUse = inUse.includes(name);
-                                const shouldCache = !!meta.optional || !!meta.realms;
+                                const shouldCache = !!meta.optional || !!meta.realms || !!meta.skipWhenUsing;
 
                                 if (!shouldUse) {
                                         // Force update runs from Preferences without a verify first, so a
@@ -1192,7 +1193,7 @@ class UpdaterClass extends Observable<UpdaterStatus> {
                         const shouldUse = meta.realms.includes(realmKey);
                         if (!shouldUse) continue;
 
-                        const shouldCache = !!meta.optional || !!meta.realms;
+                        const shouldCache = !!meta.optional || !!meta.realms || !!meta.skipWhenUsing;
                         const cacheRoot = path.join(clientDir, '.launcher', 'cached', name);
                         const cachedVersion = this.#versionCache[name];
                         const cachePath =
