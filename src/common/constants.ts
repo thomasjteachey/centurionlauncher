@@ -338,13 +338,15 @@ export const FileMap: Record<
 	// Each map carries a CRC of the stock diffuse it was made from, and the DLL
 	// skips one whose texture differs, so HD Textures / Alt World players keep
 	// the generated maps on the art those packs replace. Without the pack the
-	// DLL makes its maps on the GPU; this only adds better ones.
+	// DLL makes its maps on the GPU; this only adds better ones. Exclusive
+	// with Alt World (owner's call): its textures fail the CRC check anyway.
 	['normal-maps']: {
 		extractPath: 'Data',
 		optional: true,
 		label: 'Normal Maps',
 		description: 'Prebuilt terrain normal maps for Centurion Graphics',
-		files: ['patch-P.MPQ']
+		files: ['patch-P.MPQ'],
+		conflictsWith: ['world-terrain']
 	},
 	// Reznik's world art (patch-Y.MPQ), lifted from his client patches: his
 	// versions of World, Tileset, Dungeons and Environments textures, his
@@ -374,7 +376,8 @@ export const FileMap: Record<
 		optional: true,
 		label: 'Alt World',
 		description: "Reznik's world textures, models, skyboxes and lighting",
-		removeWhenUnused: ['patch-Y.MPQ']
+		removeWhenUnused: ['patch-Y.MPQ'],
+		conflictsWith: ['normal-maps']
 	},
 	// Client-side fixes: vanilla stealth movement speed, and stopping spell
 	// animations from destroying melee swing animations.
