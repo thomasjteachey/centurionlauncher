@@ -15,7 +15,15 @@ import {
 	getCompatibilityDiagnostics,
 	getCompatibilityRuntimeSync
 } from './modules/compatibility';
-import { appRouter } from './api/root';
+import { appRouter, remasteredTestRouter } from './api/root';
+
+const remasteredTest = import.meta.env.MODE === 'remastered-test';
+if (remasteredTest) {
+	app.setName('Centurion Remastered Test');
+	const profile = join(app.getPath('appData'), 'Centurion Remastered Test');
+	fs.ensureDirSync(profile);
+	app.setPath('userData', profile);
+}
 
 export let mainWindow: BrowserWindow | null = null;
 let isQuitting = false;
@@ -57,6 +65,7 @@ const applyCompatibilitySwitches = () => {
 // easy to miss, so every candidate is written and stderr always gets a copy —
 // stderr is what Proton captures in its own log.
 const breadcrumbPaths = () => {
+	if (remasteredTest) return [join(app.getPath('userData'), 'startup.log')];
 	const candidates: (() => string)[] = [
 		() => join(Preferences.userDataDir, 'startup.log'),
 		() => join(app.getPath('userData'), 'startup.log'),
@@ -112,7 +121,7 @@ breadcrumb('boot', {
 	argv: process.argv.slice(1),
 	exe: app.getPath('exe'),
 	cwd: process.cwd(),
-	userDataDir: Preferences.userDataDir
+	userDataDir: remasteredTest ? app.getPath('userData') : Preferences.userDataDir
 });
 
 const compatibility = applyCompatibilitySwitches();
@@ -189,7 +198,8 @@ async function createWindow() {
 		minWidth: 800,
 		minHeight: 600,
 		icon: windowIcon ?? icon,
-		frame: false,
+		frame: remasteredTest,
+		title: remasteredTest ? 'Centurion Remastered Test' : undefined,
 		webPreferences: {
 			preload: join(__dirname, '../preload/index.js'),
 			contextIsolation: true,
@@ -199,7 +209,8 @@ async function createWindow() {
 	});
 	mainWindow = window;
 
-	createIPCHandler({ router: appRouter, windows: [window] });
+	createIPCHandler({ router: remasteredTest ? remasteredTestRouter : appRouter, windows: [window] });
+	if (remasteredTest) window.on('page-title-updated', event => event.preventDefault());
 
 	window.on('ready-to-show', () => {
 		if (!window.isDestroyed()) window.show();
@@ -230,7 +241,7 @@ async function createWindow() {
 	});
 
 	window.on('close', () => {
-		if (window.isDestroyed()) return;
+		if (remasteredTest || window.isDestroyed()) return;
 		const [x = 0, y = 0] = window.getPosition();
 		const [width = 0, height = 0] = window.getSize();
 		Preferences.data = { windowPosition: { x, y, width, height } };
@@ -258,6 +269,13 @@ async function createWindow() {
 // Some APIs can only be used after this event occurs.
 app.whenReady().then(async () => {
 	breadcrumb('ready');
+
+	if (remasteredTest) {
+		electronApp.setAppUserModelId('com.centurionpvp.remasteredtest');
+		await createWindow();
+		breadcrumb('test-window-created');
+		return;
+	}
 
 	// Initialization
 	Preferences.data = await Preferences.load();
@@ -299,6 +317,6 @@ app.on('before-quit', () => {
 
 app.on('window-all-closed', async () => {
 	isQuitting = true;
-	await Logger.saveLog();
+	if (!remasteredTest) await Logger.saveLog();
 	app.quit();
 });

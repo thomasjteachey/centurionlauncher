@@ -11,6 +11,7 @@
 		"postinstall": "electron-builder install-app-deps",
 		"build": "electron-vite build",
 		"build:test": "electron-vite build --mode test",
+		"build:remastered-test": "electron-vite build --mode remastered-test",
 		"clean:dist": "node -e \"require('fs').rmSync('dist', { recursive: true, force: true })\"",
 		"pack": "electron-builder --config",
 		"package:download": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/create-download-zip.ps1",

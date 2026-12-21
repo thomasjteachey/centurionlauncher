@@ -9,6 +9,7 @@ import { getQueryKey } from '@trpc/react-query';
 
 import { api } from './utils/api';
 import App from './App';
+import RemasteredTest from './components/RemasteredTest';
 
 import './index.css';
 
@@ -56,7 +57,7 @@ ReactDOM.createRoot(document.getElementById('root') as HTMLElement).render(
 	<StrictMode>
 		<api.Provider client={trpcClient} queryClient={queryClient}>
 			<QueryClientProvider client={queryClient}>
-				<App />
+			{import.meta.env.MODE === 'remastered-test' ? <RemasteredTest /> : <App />}
 				<ReactQueryDevtools />
 			</QueryClientProvider>
 		</api.Provider>
