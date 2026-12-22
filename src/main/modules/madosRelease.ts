@@ -566,6 +566,9 @@ async function finishInstall(paths: InstallPaths, manifest: Manifest) {
 			? previous.optionalPatches.filter((pack: unknown) => typeof pack === 'string')
 			: [];
 	const selection = activeRemasteredPacks(packs);
+	if (packs.includes('forever-weather') && manifest.archives.some(entry => fileKey(entry.path) === 'data/patch-j.mpq')) {
+		selection.push('forever-weather');
+	}
 	const normalized = (selection.join(',') || 'none') + '\n';
 	if (saved !== normalized) await writeText(active, normalized);
 	const marker = await paths.file(markerName);
