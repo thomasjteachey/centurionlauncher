@@ -15,8 +15,9 @@ RUNTIME_DIRS = ('Cameras', 'CataWater', 'DLSS', 'forever_data', 'FSR', 'LICENSES
 RUNTIME_FILES = ('WowClient64.exe', 'XvidDecoder.dll', 'Vulkan/Vulkan.cfg')
 ARCHIVE_DIRS = ('Data', 'CenturionOptions/ModelProfiles')
 ALT_WORLD = 'CenturionOptions/DisabledGraphics/Data/patch-Y.MPQ'
-# Mados mounts the model profile directly under the patch-Z slot.
-OMIT = {'data/patch-z.mpq', 'data/patch-y.mpq'}
+# Mados mounts the model profile in the patch-Z slot, parks Alt World,
+# and no longer ships the HD Interface archive.
+OMIT = {'data/patch-z.mpq', 'data/patch-y.mpq', 'data/patch-l.mpq'}
 
 
 def record(name, file):
