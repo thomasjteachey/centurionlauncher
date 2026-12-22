@@ -13,6 +13,8 @@
 		"build:test": "electron-vite build --mode test",
 		"build:mados": "electron-vite build --mode mados-test --outDir out-mados",
 		"build:mados-release": "electron-vite build --mode mados-release --outDir out-mados-release",
+		"test:mados-cleanup": "node scripts/test-mados-cleanup.cjs",
+		"predist:mados-release": "npm run test:mados-cleanup",
 		"dist:mados-release": "npm run build:mados-release && electron-builder --config electron-builder.mados.release.yml --publish never",
 		"dist:mados": "npm run build:mados && electron-builder --config electron-builder.mados.yml --publish never",
 		"build:remastered-test": "electron-vite build --mode remastered-test",

@@ -11,6 +11,7 @@ import { z } from 'zod';
 import { activeRemasteredPacks, DEFAULT_LAUNCHER_UPDATE_URL, FileMap } from '~common/constants';
 
 import resumableFetch from './resumableFetch';
+import { RETIRED_DLL_SHA256, RETIRED_PATCHES } from './retiredPatchFiles';
 import { migrateAddonSaves } from './retiredAddons';
 import updateFetch from './updateFetch';
 
@@ -504,8 +505,42 @@ async function installRuntime(paths: InstallPaths, manifest: Manifest, verified:
 	await safeUnlink(bundle);
 }
 
-const retired = [
+// Root files installed by the 3.3.5 client, its animation fix and retired optional packs.
+const legacyRootFiles = new Set([
 	'WoW.exe', 'WoW.zip', 'DivxDecoder.dll', 'dinput8.dll', 'CenturionLauncher.zip',
+	'Battle.net.dll', 'dbghelp.dll', 'ijl15.dll', 'msvcr80.dll', 'Repair.exe',
+	'AnimSpeedFix.ini', 'AnimSpeedFix.log', 'AnimSpeedFix.txt',
+	'HDPlayers.log', 'Set_Language_enUS.bat',
+	...Object.values(RETIRED_PATCHES).flatMap(pack => pack.files.filter(name => !name.includes('/')))
+].map(fileKey));
+// Preserve custom DLLs with these shared filenames. The stock 3.3.5 dbghelp is
+// 32-bit and shadows the copy of dbghelp used by the 64-bit crash reporter.
+const retiredDllHashes: Partial<Record<string, ReadonlySet<string>>> = {
+	'version.dll': RETIRED_DLL_SHA256,
+	'dbghelp.dll': new Set(['3f9ad6986eb1f3a09eb0b5cad888ba656f9148b3339399076f2541b3bc59213c'])
+};
+const legacyRootDirs = new Set(Object.values(RETIRED_PATCHES)
+	.flatMap(pack => pack.dirs.filter(parts => parts.length === 1).map(parts => fileKey(parts[0]))));
+
+export async function retireLegacyClientFiles(root: string) {
+	const paths = new InstallPaths(await fs.realpath(root));
+	const backup = `.launcher/retired-client/${randomUUID()}`;
+	for (const entry of await fs.readdir(paths.root, { withFileTypes: true })) {
+		const name = fileKey(entry.name);
+		if (!(entry.isFile() && legacyRootFiles.has(name)) && !(entry.isDirectory() && legacyRootDirs.has(name))) continue;
+		const source = join(paths.root, entry.name);
+		if (!samePath(await fs.realpath(source), source)) continue;
+		const hashes = retiredDllHashes[name];
+		if (hashes) {
+			const hash = createHash('sha256').update(await fs.readFile(source)).digest('hex');
+			if (!hashes.has(hash)) continue;
+		}
+		const destination = await paths.file(`${backup}/${entry.name}`);
+		await fs.rename(source, destination);
+	}
+}
+
+const retired = [
 	'Data/patch-Z.MPQ', 'Data/patch-P.MPQ', 'Data/patch-Y.MPQ', 'Data/enUS/patch-enUS-V.MPQ',
 	'Data/enUS/patch-enUS-X.MPQ'
 ];
@@ -589,6 +624,7 @@ async function retireExtraPatches(paths: InstallPaths, kept: Set<string>) {
 
 async function finishInstall(paths: InstallPaths, manifest: Manifest) {
 	const kept = new Set([...manifest.archives, ...manifest.runtime].map(entry => fileKey(entry.path)));
+	await retireLegacyClientFiles(paths.root);
 	await retireLooseUi(paths.root);
 	await retireExtraPatches(paths, kept);
 	const managed = Object.values(FileMap).flatMap(meta =>
