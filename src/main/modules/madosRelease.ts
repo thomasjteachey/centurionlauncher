@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { createReadStream, createWriteStream } from 'node:fs';
-import { unlink } from 'node:fs/promises';
+import { createReadStream, createWriteStream, type BigIntStats } from 'node:fs';
+import { lstat, unlink } from 'node:fs/promises';
 import { dirname, join, relative, resolve } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 
@@ -19,6 +19,7 @@ declare const __MADOS_RELEASE__: { version: string; manifestSHA256: string };
 const release = __MADOS_RELEASE__;
 const scratchName = '.launcher/mados-download';
 const stateName = '.launcher/mados-install.json';
+const verifiedName = '.launcher/mados-verified.json';
 const markerName = 'CenturionOptions/LiveGraphics.enabled';
 const packName = 'CenturionOptions/ActiveTestPacks.txt';
 const nativeUiArchive = 'data/patch-r.mpq';
@@ -43,6 +44,7 @@ const manifestSchema = z.object({
 type FileEntry = z.infer<typeof fileSchema>;
 type Manifest = z.infer<typeof manifestSchema>;
 type InstallState = { release: string; complete: boolean };
+type LocalFile = { path: string; info?: BigIntStats };
 export type ReleaseProgress = { done: number; total: number; phase: string };
 
 const feedRoot = (version: string) =>
@@ -99,6 +101,10 @@ export class InstallPaths {
 	constructor(readonly root: string) {}
 
 	async file(name: string, ignoreMissing = false) {
+		return (await this.inspect(name, ignoreMissing)).path;
+	}
+
+	async inspect(name: string, ignoreMissing = false): Promise<LocalFile> {
 		// All metadata paths come from this module or from the authenticated manifest.
 		const path = resolve(this.root, name);
 		const underRoot = relative(this.root, path);
@@ -110,6 +116,7 @@ export class InstallPaths {
 			let current = this.root;
 			for (const part of parts) {
 				current = join(current, part);
+				if (this.checkedDirectories.has(current)) continue;
 				try {
 					const info = await fs.lstat(current);
 					if (!info.isDirectory() || !samePath(await fs.realpath(current), current)) {
@@ -117,34 +124,76 @@ export class InstallPaths {
 					}
 				} catch (error) {
 					if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-					if (ignoreMissing) return path;
+					if (ignoreMissing) return { path };
 					await fs.mkdir(current);
 				}
+				this.checkedDirectories.add(current);
 			}
-			this.checkedDirectories.add(parent);
 		}
-		try {
-			const info = await fs.lstat(path);
-			if (!info.isFile()) throw new Error('A file to be updated is linked or is a directory.');
-		} catch (error) {
-			if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-		}
-		return path;
+		return inspectFile(path);
 	}
 }
 
-async function sha256(file: string) {
-	const hash = createHash('sha256');
-	for await (const chunk of createReadStream(file)) hash.update(chunk);
-	return hash.digest('hex');
+async function inspectFile(path: string): Promise<LocalFile> {
+	try {
+		const info = await lstat(path, { bigint: true });
+		if (!info.isFile()) throw new Error('A file to be updated is linked or is a directory.');
+		return { path, info };
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+		return { path };
+	}
 }
 
-async function matches(path: string, spec: FileEntry) {
-	try {
-		return (await fs.stat(path)).size === spec.size && (await sha256(path)) === spec.sha256;
-	} catch (error) {
-		if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
-		throw error;
+const fileIdentity = (info: BigIntStats) => `${info.dev}:${info.ino}:${info.size}:${info.mtimeNs}`;
+const verificationKey = (info: BigIntStats, spec: FileEntry) =>
+	`${spec.sha256}:${fileIdentity(info)}:${info.ctimeNs}`;
+
+class VerifiedFiles {
+	private readonly checked = new Set<string>();
+
+	constructor(private readonly cached: Set<string>) {}
+
+	async match({ path, info }: LocalFile, spec: FileEntry, onBytes?: (bytes: number) => void) {
+		if (!info || Number(info.size) !== spec.size) return undefined;
+		const key = verificationKey(info, spec);
+		if (info.ino && (this.cached.has(key) || this.checked.has(key))) {
+			this.checked.add(key);
+			return info;
+		}
+
+		const hash = createHash('sha256');
+		let bytes = 0;
+		try {
+			if (spec.size <= 1024 * 1024) {
+				hash.update(await fs.readFile(path));
+			} else {
+				for await (const chunk of createReadStream(path, { highWaterMark: 1024 * 1024 })) {
+					hash.update(chunk);
+					bytes += chunk.length;
+					onBytes?.(bytes);
+				}
+			}
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+			throw error;
+		}
+		if (hash.digest('hex') !== spec.sha256) return undefined;
+		const after = (await inspectFile(path)).info;
+		if (!after || verificationKey(after, spec) !== key) return undefined;
+		if (info.ino) this.checked.add(key);
+		return info;
+	}
+
+	async rememberInstalled(path: string, spec: FileEntry, verified: BigIntStats) {
+		const { info } = await inspectFile(path);
+		// Renaming or linking a verified file can update its change time.
+		if (info?.ino && fileIdentity(info) === fileIdentity(verified)) this.checked.add(verificationKey(info, spec));
+	}
+
+	save(file: string, complete = false) {
+		const keys = complete ? this.checked : new Set([...this.cached, ...this.checked]);
+		return writeText(file, JSON.stringify([...keys]));
 	}
 }
 
@@ -191,19 +240,22 @@ async function fetchManifest() {
 }
 
 type Transfer = (entry: FileEntry, output: string, report: (bytes: number) => void) => Promise<void>;
+type VerifiedTransfer = (...args: Parameters<Transfer>) => Promise<BigIntStats>;
 
-const download: Transfer = async (entry, output, report) => {
+async function download(entry: FileEntry, output: string, report: (bytes: number) => void,
+	verify: () => Promise<BigIntStats | undefined>) {
 	const name = entry.path === 'runtime.zip' ? entry.path : `assets/${entry.sha256}.bin`;
 	const url = new URL(name, feedRoot(release.version));
 	for (const force of [false, true]) {
 		await resumableFetch(url.href, output, progress => {
 			report(Math.min(entry.size, progress.done + progress.initialPartial));
 		}, { throttle: 200, force });
-		if (await matches(output, entry)) return;
+		const match = await verify();
+		if (match) return match;
 		await safeUnlink(output);
 	}
 	throw new Error(`Downloaded file did not pass verification (${entry.path}). Retry Update.`);
-};
+}
 
 const archiveAlternates: Record<string, string> = {
 	'CenturionOptions/DisabledGraphics/Data/patch-Y.MPQ': 'Data/patch-Y.MPQ',
@@ -234,26 +286,30 @@ async function legacyCaches(root: string, folder: 'cached' | 'downloads' = 'cach
 	return files;
 }
 
-async function transferArchives(paths: InstallPaths, manifest: Manifest, caches: string[],
-	report: (value: ReleaseProgress) => void, transfer: Transfer) {
+async function transferArchives(paths: InstallPaths, manifest: Manifest, caches: string[], verified: VerifiedFiles,
+	report: (value: ReleaseProgress) => void, transfer: VerifiedTransfer, saveVerified: () => Promise<void>) {
 	const usedObjects = new Map<string, string>();
 	const pending: Array<{ entry: FileEntry; target: string; reusable?: string; installedSize: number }> = [];
+	const checkTotal = manifest.archives.reduce((bytes, entry) => bytes + entry.size, 0);
+	let checked = 0;
+	const checkProgress = (bytes = 0) => report({ done: Math.min(checked + bytes, checkTotal), total: checkTotal, phase: 'Checking game archives' });
+	checkProgress();
 	for (const entry of manifest.archives) {
-		const target = await paths.file(entry.path);
-		if (await matches(target, entry)) {
-			usedObjects.set(entry.sha256, target);
-			continue;
+		const file = await paths.inspect(entry.path);
+		if (await verified.match(file, entry, checkProgress)) {
+			usedObjects.set(entry.sha256, file.path);
+		} else {
+			const alternate = archiveAlternates[entry.path];
+			const candidates = caches.filter(cache => fileKey(cache.split(/[\\/]/).at(-1) ?? '') === fileKey(entry.path.split('/').at(-1) ?? ''));
+			if (alternate) candidates.unshift(await paths.file(alternate, true));
+			const reusable = await firstMatch(candidates, entry, verified);
+			pending.push({ entry, target: file.path, reusable, installedSize: Number(file.info?.size ?? 0) });
 		}
-		const alternate = archiveAlternates[entry.path];
-		const candidates = caches.filter(cache => fileKey(cache.split(/[\\/]/).at(-1) ?? '') === fileKey(entry.path.split('/').at(-1) ?? ''));
-		if (alternate) candidates.unshift(await paths.file(alternate, true));
-		const reusable = await firstMatch(candidates, entry);
-		const installedSize = (await fs.stat(target).catch(e => {
-			if (e.code !== 'ENOENT') throw e;
-		}))?.size ?? 0;
-		pending.push({ entry, target, reusable, installedSize });
+		checked += entry.size;
+		checkProgress();
 	}
-	const total = pending.reduce((bytes, task) => bytes + (task.reusable ? 0 : task.entry.size), 0);
+	await saveVerified();
+	let total = pending.reduce((bytes, task) => bytes + (task.reusable ? 0 : task.entry.size), 0);
 	let done = 0;
 	// Install files that free space first. Only one archive is staged at a time.
 	pending.sort((a, b) => (b.installedSize - b.entry.size) - (a.installedSize - a.entry.size));
@@ -261,11 +317,14 @@ async function transferArchives(paths: InstallPaths, manifest: Manifest, caches:
 		const { entry, target, reusable } = task;
 		report({ done, total, phase: 'Installing game archives' });
 		const installed = usedObjects.get(entry.sha256);
-		if (installed && await matches(installed, entry)) {
+		const matchingInstall = installed ? await verified.match(await inspectFile(installed), entry) : undefined;
+		if (installed && matchingInstall) {
 			const link = target + '.' + randomUUID() + '.tmp';
 			try {
 				await fs.link(installed, link);
 				await fs.rename(link, target);
+				await verified.rememberInstalled(target, entry, matchingInstall);
+				if (!reusable) done += entry.size;
 				continue;
 			} catch (error) {
 				if (!['EXDEV', 'ENOTSUP', 'EOPNOTSUPP', 'EPERM'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error;
@@ -273,39 +332,51 @@ async function transferArchives(paths: InstallPaths, manifest: Manifest, caches:
 				await safeUnlink(link);
 			}
 		}
-		if (reusable && await matches(reusable, entry)) {
+		const matchingReuse = reusable ? await verified.match(await inspectFile(reusable), entry) : undefined;
+		if (reusable && matchingReuse) {
 			await fs.rename(reusable, target);
+			await verified.rememberInstalled(target, entry, matchingReuse);
 			usedObjects.set(entry.sha256, target);
 			continue;
 		}
+		if (reusable) total += entry.size;
 		const staged = await paths.file(`${scratchName}/${entry.sha256}.bin`);
 		await paths.file(`${scratchName}/${entry.sha256}.bin.partial`, true);
-		await transfer(entry, staged, bytes => report({ done: done + bytes, total, phase: 'Downloading game archives' }));
-		if (!(await matches(staged, entry))) throw new Error(`Failed to verify ${entry.path}.`);
+		const downloaded = await transfer(entry, staged, bytes => report({ done: done + bytes, total, phase: 'Downloading game archives' }));
 		await fs.rename(staged, target);
+		await verified.rememberInstalled(target, entry, downloaded);
 		usedObjects.set(entry.sha256, target);
 		done += entry.size;
 	}
 }
 
-async function firstMatch(candidates: string[], entry: FileEntry) {
+async function firstMatch(candidates: string[], entry: FileEntry, verified: VerifiedFiles) {
 	for (const candidate of candidates) {
-		if (await matches(candidate, entry)) return candidate;
+		if (await verified.match(await inspectFile(candidate), entry)) return candidate;
 	}
 	return undefined;
 }
 
-async function installRuntime(paths: InstallPaths, manifest: Manifest,
-	report: (value: ReleaseProgress) => void, transfer: Transfer) {
-	report({ done: 0, total: 0, phase: 'Checking installed game runtime' });
+// These shared addons are only shipped as defaults. Existing player copies take precedence.
+const isSharedAddon = (spec: FileEntry) => /^Interface\/AddOns\/(CENTURION_Balin|CENTURION_BotStats|CENTURION_GMOnline)\//i.test(spec.path);
+
+async function installRuntime(paths: InstallPaths, manifest: Manifest, verified: VerifiedFiles,
+	report: (value: ReleaseProgress) => void, transfer: VerifiedTransfer, saveVerified: () => Promise<void>) {
+	const checkTotal = manifest.runtime.length;
 	const pending = new Set<string>();
-	for (const spec of manifest.runtime) {
-		const target = await paths.file(spec.path, true);
-		// These shared addons are only shipped as defaults. Existing player copies take precedence.
-		const sharedAddon = /^Interface\/AddOns\/(CENTURION_Balin|CENTURION_BotStats|CENTURION_GMOnline)\//i.test(spec.path);
-		if (sharedAddon && await fs.pathExists(target)) continue;
-		if (!(await matches(target, spec))) pending.add(spec.path);
+	const checkProgress = (done: number) => report({ done, total: checkTotal, phase: 'Checking installed game runtime' });
+	checkProgress(0);
+	const batchSize = 32;
+	for (let start = 0; start < checkTotal; start += batchSize) {
+		const batch = manifest.runtime.slice(start, start + batchSize);
+		await Promise.all(batch.map(async spec => {
+			const file = await paths.inspect(spec.path, true);
+			if (file.info && isSharedAddon(spec)) return;
+			if (!(await verified.match(file, spec))) pending.add(spec.path);
+		}));
+		checkProgress(start + batch.length);
 	}
+	await saveVerified();
 	if (!pending.size) return;
 
 	const bundle = await paths.file(`${scratchName}/runtime.zip`);
@@ -313,8 +384,6 @@ async function installRuntime(paths: InstallPaths, manifest: Manifest,
 	await transfer(manifest.bundle, bundle, bytes => {
 		report({ done: bytes, total: manifest.bundle.size, phase: 'Downloading game runtime bundle' });
 	});
-	report({ done: 0, total: 0, phase: 'Verifying game runtime bundle' });
-	if (!(await matches(bundle, manifest.bundle))) throw new Error('Failed to verify the Mados runtime bundle.');
 
 	const expected = new Map(manifest.runtime.map(entry => [entry.path, entry]));
 	const staged = await paths.file(`${scratchName}/runtime-file.pending`);
@@ -327,16 +396,27 @@ async function installRuntime(paths: InstallPaths, manifest: Manifest,
 		for await (const file of zip) {
 			const spec = expected.get(file.filename);
 			if (!spec || file.uncompressedSize !== spec.size) throw new Error('Unexpected file in the Mados runtime bundle.');
-			if (pending.has(spec.path)) {
-				const target = await paths.file(spec.path);
-				await safeUnlink(staged);
-				await pipeline(await zip.openReadStream(file), createWriteStream(staged, { flags: 'wx' }));
-				if (!(await matches(staged, spec))) throw new Error(`Failed to verify ${spec.path}.`);
-				await fs.rename(staged, target);
-				done += 1;
-				report({ done, total, phase });
-			}
 			expected.delete(file.filename);
+			if (!pending.has(spec.path)) continue;
+			const target = await paths.inspect(spec.path);
+			if (!(target.info && isSharedAddon(spec))) {
+				await safeUnlink(staged);
+				const hash = createHash('sha256');
+				await pipeline(await zip.openReadStream(file), async function* (source: AsyncIterable<Buffer>) {
+					for await (const chunk of source) {
+						hash.update(chunk);
+						yield chunk;
+					}
+				}, createWriteStream(staged, { flags: 'wx' }));
+				const { info } = await inspectFile(staged);
+				if (!info || Number(info.size) !== spec.size || hash.digest('hex') !== spec.sha256) {
+					throw new Error(`Failed to verify ${spec.path}.`);
+				}
+				await fs.rename(staged, target.path);
+				await verified.rememberInstalled(target.path, spec, info);
+			}
+			done += 1;
+			report({ done, total, phase });
 		}
 		if (expected.size !== 0) throw new Error('The runtime bundle is missing a Mados file.');
 	} finally {
@@ -438,19 +518,46 @@ async function finishInstall(paths: InstallPaths, manifest: Manifest) {
 export async function migrateMados(root: string, report: (value: ReleaseProgress) => void) {
 	report({ done: 0, total: 0, phase: 'Checking the Mados release' });
 	const manifest = await fetchManifest();
-	return installMadosManifest(root, manifest, report, download);
+	return installMadosManifest(root, manifest, report);
 }
 
 export async function installMadosManifest(root: string, manifest: Manifest,
-	report: (value: ReleaseProgress) => void, transfer: Transfer) {
+	report: (value: ReleaseProgress) => void, transfer?: Transfer) {
 	validateManifest(manifest, manifest.release);
-	report({ done: 0, total: 0, phase: 'Checking game archives' });
+	report({ done: 0, total: 0, phase: 'Preparing game update' });
 	const paths = new InstallPaths(await fs.realpath(root));
 	const caches = await legacyCaches(paths.root);
 	const receipt = await paths.file(stateName);
+	const cacheFile = await paths.file(verifiedName);
+	const cache = await fs.readJson(cacheFile, { throws: false }).catch(error => {
+		if (error.code !== 'ENOENT') throw error;
+		return undefined;
+	});
+	const verified = new VerifiedFiles(new Set<string>(Array.isArray(cache) ? cache.filter(key => typeof key === 'string') : []));
+	const fetchVerified: VerifiedTransfer = async (entry, output, onBytes) => {
+		const verify = async () => {
+			const phase = entry.path === 'runtime.zip' ? 'Verifying game runtime bundle' : 'Verifying downloaded archive';
+			const progress = (done: number) => report({ done: Math.min(done, entry.size), total: entry.size, phase });
+			progress(0);
+			const match = await verified.match(await inspectFile(output), entry, progress);
+			if (match) progress(entry.size);
+			return match;
+		};
+		if (!transfer) return download(entry, output, onBytes, verify);
+		await transfer(entry, output, onBytes);
+		const match = await verify();
+		if (!match) throw new Error(`Failed to verify ${entry.path}.`);
+		return match;
+	};
+	const saveVerified = () => verified.save(cacheFile);
 	await writeText(receipt, JSON.stringify({ release: manifest.release, complete: false }));
-	await transferArchives(paths, manifest, caches, report, transfer);
-	await installRuntime(paths, manifest, report, transfer);
+	try {
+		await transferArchives(paths, manifest, caches, verified, report, fetchVerified, saveVerified);
+		await installRuntime(paths, manifest, verified, report, fetchVerified, saveVerified);
+	} catch (error) {
+		await saveVerified().catch(() => {});
+		throw error;
+	}
 	report({ done: 0, total: 0, phase: 'Finalizing update' });
 	await finishInstall(paths, manifest);
 	if (manifest.archives.some(entry => fileKey(entry.path) === nativeUiArchive)) {
@@ -461,5 +568,6 @@ export async function installMadosManifest(root: string, manifest: Manifest,
 		if (!samePath(await fs.realpath(stage), stage)) throw new Error('The update workspace is linked outside the installation.');
 		await fs.remove(stage);
 	}
+	await verified.save(cacheFile, true);
 	await writeText(receipt, JSON.stringify({ release: manifest.release, complete: true }));
 }

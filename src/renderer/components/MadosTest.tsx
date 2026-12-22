@@ -19,7 +19,8 @@ const MadosTest = ({ clientDir }: { clientDir?: string }) => {
 	});
 	const progress = api.mados.progress.useQuery(undefined, {
 		enabled: isMadosRelease && update.isLoading,
-		refetchInterval: isMadosRelease && update.isLoading ? 700 : false
+		refetchInterval: isMadosRelease && update.isLoading ? 700 : false,
+		refetchIntervalInBackground: true
 	});
 	const [launcherReady, setLauncherReady] = useState(false);
 	const [manualUrl, setManualUrl] = useState<string>();
@@ -50,7 +51,7 @@ const MadosTest = ({ clientDir }: { clientDir?: string }) => {
 	const showProgress = isMadosRelease && update.isLoading;
 	const progressLabel = showProgress ? progress.data?.phase ?? 'Preparing game update' : undefined;
 	const progressPercent = showProgress && progress.data?.total
-		? Math.floor(progress.data.done / progress.data.total * 100)
+		? Math.floor(progress.data.done * 100 / progress.data.total)
 		: undefined;
 	const message = error ?? progressLabel ?? (
 		gameStatus === 'missing' ? 'Choose the client folder in Settings.' :
