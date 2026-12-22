@@ -32,11 +32,20 @@ const MadosTest = ({ clientDir }: { clientDir?: string }) => {
 	});
 	const launcherInstall = api.launcherUpdater.restartAndInstall.useMutation();
 	const openLink = api.general.openLink.useMutation();
+	const checking = status.isLoading || status.fetchStatus !== 'idle';
+	const gameStatus = status.isSuccess && !checking ? status.data : undefined;
+	const gameUpdate = gameStatus === 'update';
+	const canPlay = gameStatus === 'play' || gameStatus === 'legacy';
 	const launcherUpdate = launcherReady || !!manualUrl;
-	const available = launcherUpdate || status.data === 'update';
+	const available = launcherUpdate || gameUpdate;
 	const updateLabel = launcherUpdate ? 'Update Launcher' : 'Update Game';
 	const busy = launch.isLoading || update.isLoading || launcherInstall.isLoading;
-	const ready = status.data === 'play' || status.data === 'legacy' || available;
+	const buttonLabel = launcherInstall.isLoading ? 'Updating Launcher…' :
+		update.isLoading ? 'Updating Game…' :
+		launch.isLoading ? 'Starting…' :
+		available ? updateLabel :
+		canPlay ? 'Play' :
+		checking ? 'Checking for updates…' : undefined;
 	const error = launcherInstall.error?.message ?? update.error?.message ?? launch.error?.message ?? status.error?.message;
 	const showProgress = isMadosRelease && update.isLoading;
 	const progressLabel = showProgress ? progress.data?.phase ?? 'Preparing game update' : undefined;
@@ -44,9 +53,9 @@ const MadosTest = ({ clientDir }: { clientDir?: string }) => {
 		? Math.floor(progress.data.done / progress.data.total * 100)
 		: undefined;
 	const message = error ?? progressLabel ?? (
-		status.data === 'missing' ? 'Choose the client folder in Settings.' :
-		status.data === 'legacy' ? 'Play opens your existing client on this system.' :
-		status.data === 'unsupported' ? 'Mados needs a working Vulkan driver and English client data.' : ''
+		gameStatus === 'missing' ? 'Choose the client folder in Settings.' :
+		gameStatus === 'legacy' ? 'Play opens your existing client on this system.' :
+		gameStatus === 'unsupported' ? 'Mados needs a working Vulkan driver and English client data.' : ''
 	);
 
 	return (
@@ -59,27 +68,27 @@ const MadosTest = ({ clientDir }: { clientDir?: string }) => {
 				<progress aria-label={progressLabel} className="update-progress"
 					max={100} value={progressPercent} />
 			)}
-			<button type="button" disabled={(!ready && !launcherUpdate) || busy}
-				onClick={() => {
-				if (launcherReady) {
-					launcherInstall.mutate();
-				} else if (manualUrl) {
-					openLink.mutate(manualUrl);
-				} else if (available) {
-					launch.reset();
-					update.mutate();
-				} else {
-					update.reset();
-					launch.mutate();
-				}
-				}}
-				className="flex w-full items-center justify-center gap-2 rounded-md bg-primary px-6 py-3 text-lg font-semibold text-dark hover:brightness-110 focus-visible:ring-2 focus-visible:ring-text disabled:opacity-50">
-				{available ? <ArrowDownToLine aria-hidden="true" size={19} /> : <Play aria-hidden="true" size={19} />}
-				{launcherInstall.isLoading ? 'Updating Launcher…' :
-					update.isLoading ? 'Updating Game…' :
-					launch.isLoading ? 'Starting…' :
-					available ? updateLabel : 'Play'}
-			</button>
+			{buttonLabel && (
+				<button type="button" disabled={busy || (!available && !canPlay)}
+					onClick={() => {
+						if (launcherReady) {
+							launcherInstall.mutate();
+						} else if (manualUrl) {
+							openLink.mutate(manualUrl);
+						} else if (gameUpdate) {
+							launch.reset();
+							update.mutate();
+						} else if (canPlay) {
+							update.reset();
+							launch.mutate();
+						}
+					}}
+					className="flex w-full items-center justify-center gap-2 rounded-md bg-primary px-6 py-3 text-lg font-semibold text-dark hover:brightness-110 focus-visible:ring-2 focus-visible:ring-text disabled:opacity-50">
+					{available && <ArrowDownToLine aria-hidden="true" size={19} />}
+					{!available && canPlay && <Play aria-hidden="true" size={19} />}
+					{buttonLabel}
+				</button>
+			)}
 		</main>
 	);
 };
