@@ -13,10 +13,10 @@ NATIVE_UI = 'Data/patch-R.MPQ'
 RUNTIME_DIRS = ('Cameras', 'CataWater', 'DLSS', 'forever_data', 'FSR', 'LICENSES', 'Vulkan/lumen', 'Vulkan/optim-cata',
                 'Vulkan/seyris', 'Vulkan/shaders')
 RUNTIME_FILES = ('WowClient64.exe', 'XvidDecoder.dll', 'Vulkan/Vulkan.cfg')
-ARCHIVE_DIRS = ('Data', 'CenturionOptions/ModelProfiles', 'CenturionOptions/DisabledGraphics/Data')
+ARCHIVE_DIRS = ('Data', 'CenturionOptions/ModelProfiles')
+ALT_WORLD = 'CenturionOptions/DisabledGraphics/Data/patch-Y.MPQ'
 # Mados mounts the model profile directly under the patch-Z slot.
-OMIT = {'data/patch-z.mpq', 'centurionoptions/disabledgraphics/data/patch-p.mpq',
-        'centurionoptions/disabledgraphics/data/enus/patch-enus-v.mpq'}
+OMIT = {'data/patch-z.mpq', 'data/patch-y.mpq'}
 
 
 def record(name, file):
@@ -46,6 +46,8 @@ def walk(root):
 def main():
     parser = ArgumentParser(description=__doc__)
     parser.add_argument('--client', type=Path, required=True)
+    parser.add_argument('--alt-world', type=Path, required=True,
+                        help='Original Alt World MPQ prepared for the current client lighting')
     parser.add_argument('--crt', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--version', required=True)
@@ -59,16 +61,17 @@ def main():
         raise ValueError('The native Centurion UI media archive is missing')
     if b'Centurion/SavedVariables.lua' not in (client / 'WowClient64.exe').read_bytes():
         raise ValueError('The game executable does not contain the native Centurion UI')
+    # The test client can have a different terrain experiment parked in the same slot.
+    alt_world = record(ALT_WORLD, args.alt_world)
     output = args.output.absolute()
     objects = output / 'assets'
     objects.mkdir(parents=True, exist_ok=False)
-    archives = []
+    archives = [alt_world]
+    shutil.copyfile(args.alt_world, objects / (alt_world['sha256'] + '.bin'))
     for directory in ARCHIVE_DIRS:
         for file in sorted(walk(client / directory)):
             name = file.relative_to(client).as_posix()
             if file.suffix.lower() != '.mpq' or name.lower() in OMIT:
-                continue
-            if directory.endswith('DisabledGraphics/Data') and file.name.lower() != 'patch-y.mpq':
                 continue
             entry = record(name, file)
             destination = objects / (entry['sha256'] + '.bin')
