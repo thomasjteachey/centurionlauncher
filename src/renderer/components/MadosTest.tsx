@@ -1,0 +1,76 @@
+import { ArrowDownToLine, Play } from 'lucide-react';
+import { useState } from 'react';
+
+import { api } from '~renderer/utils/api';
+import { isMadosRelease } from '~common/launcherMode';
+
+const MadosTest = ({ clientDir }: { clientDir?: string }) => {
+	const utils = api.useContext();
+	const status = api.mados.status.useQuery(clientDir, {
+		refetchOnMount: 'always',
+		refetchOnWindowFocus: 'always'
+	});
+	const launch = api.mados.play.useMutation();
+	const update = api.mados.update.useMutation({
+		onSuccess: async () => {
+			launch.reset();
+			await utils.mados.status.invalidate();
+		}
+	});
+	const progress = api.mados.progress.useQuery(undefined, {
+		enabled: isMadosRelease && update.isLoading,
+		refetchInterval: isMadosRelease && update.isLoading ? 700 : false
+	});
+	const [launcherReady, setLauncherReady] = useState(false);
+	const [manualUrl, setManualUrl] = useState<string>();
+	api.launcherUpdater.observe.useSubscription(undefined, {
+		enabled: isMadosRelease,
+		onData: state => {
+			setLauncherReady(state.state === 'ready');
+			setManualUrl(state.state === 'manualUpdate' ? state.downloadUrl : undefined);
+		}
+	});
+	const launcherInstall = api.launcherUpdater.restartAndInstall.useMutation();
+	const openLink = api.general.openLink.useMutation();
+	const launcherUpdate = launcherReady || !!manualUrl;
+	const available = launcherUpdate || status.data === 'update';
+	const busy = launch.isLoading || update.isLoading || launcherInstall.isLoading;
+	const ready = status.data === 'play' || status.data === 'legacy' || available;
+	const error = launcherInstall.error?.message ?? update.error?.message ?? launch.error?.message ?? status.error?.message;
+	const progressLabel = update.isLoading && progress.data
+		? progress.data.phase + (progress.data.total
+			? ` (${Math.floor(progress.data.done / progress.data.total * 100)}%)`
+			: '')
+		: undefined;
+	const message = error ?? progressLabel ?? (
+		status.data === 'missing' ? 'Choose the client folder in Settings.' :
+		status.data === 'legacy' ? 'Play opens your existing client on this system.' :
+		status.data === 'unsupported' ? 'Mados needs a working Vulkan driver and English client data.' : ''
+	);
+
+	return (
+		<main className="flex grow flex-col justify-end gap-3 pb-2">
+			<p role="status" className={error ? 'text-secondary' : 'text-textDark'}>{message}</p>
+			<button type="button" disabled={(!ready && !launcherUpdate) || busy}
+				onClick={() => {
+				if (launcherReady) {
+					launcherInstall.mutate();
+				} else if (manualUrl) {
+					openLink.mutate(manualUrl);
+				} else if (available) {
+					launch.reset();
+					update.mutate();
+				} else {
+					update.reset();
+					launch.mutate();
+				}
+				}}
+				className="flex w-full items-center justify-center gap-2 rounded-md bg-primary px-6 py-3 text-lg font-semibold text-dark hover:brightness-110 focus-visible:ring-2 focus-visible:ring-text disabled:opacity-50">
+				{available ? <ArrowDownToLine aria-hidden="true" size={19} /> : <Play aria-hidden="true" size={19} />}
+				{update.isLoading ? 'Updating…' : launch.isLoading ? 'Starting…' : available ? 'Update' : 'Play'}
+			</button>
+		</main>
+	);
+};
+
+export default MadosTest;

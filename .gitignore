@@ -6,3 +6,10 @@ out
 updater
 .legacy-build
 dist-legacy
+
+/out-mados/
+/dist-mados/
+
+/out-mados-release/
+/dist-mados-release/
+/release-tools/

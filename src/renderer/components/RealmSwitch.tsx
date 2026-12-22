@@ -10,6 +10,7 @@ import {
 	type RealmId
 } from '~common/constants';
 import { type UpdaterStatus } from '~main/types';
+import { isLocalTestLauncher as remasteredTest } from '~common/launcherMode';
 import { api } from '~renderer/utils/api';
 
 const RealmSwitch = () => {
@@ -22,6 +23,7 @@ const RealmSwitch = () => {
 	const [updaterState, setUpdaterState] =
 		useState<UpdaterStatus['state']>('needsValidation');
 	api.updater.observe.useSubscription(undefined, {
+		enabled: !remasteredTest,
 		onData: data => setUpdaterState(data.state)
 	});
 
@@ -52,8 +54,10 @@ const RealmSwitch = () => {
 		if (isLoading) return;
 		if (selectedRealm === realm) return;
 		await setPref.mutateAsync({ selectedRealm: realm });
-		await invalidate.mutateAsync();
-		await verify.mutateAsync();
+		if (!remasteredTest) {
+			await invalidate.mutateAsync();
+			await verify.mutateAsync();
+		}
 	};
 
 	// Close on an outside press or Escape. Bound on pointerdown so it runs in the

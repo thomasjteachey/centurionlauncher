@@ -9,7 +9,7 @@ import { getQueryKey } from '@trpc/react-query';
 
 import { api } from './utils/api';
 import App from './App';
-import RemasteredTest from './components/RemasteredTest';
+import { isMadosLauncher } from '~common/launcherMode';
 
 import './index.css';
 
@@ -57,8 +57,8 @@ ReactDOM.createRoot(document.getElementById('root') as HTMLElement).render(
 	<StrictMode>
 		<api.Provider client={trpcClient} queryClient={queryClient}>
 			<QueryClientProvider client={queryClient}>
-			{import.meta.env.MODE === 'remastered-test' ? <RemasteredTest /> : <App />}
-				<ReactQueryDevtools />
+				<App />
+				{!isMadosLauncher && <ReactQueryDevtools />}
 			</QueryClientProvider>
 		</api.Provider>
 	</StrictMode>

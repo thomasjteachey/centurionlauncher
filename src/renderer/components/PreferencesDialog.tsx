@@ -1,6 +1,7 @@
 import { Download, FolderPen } from 'lucide-react';
 import { useEffect, useState } from 'react';
 
+import { isLocalTestLauncher as remasteredTest, isMadosLauncher, isMadosRelease } from '~common/launcherMode';
 import { api } from '~renderer/utils/api';
 import {
         DEFAULT_AZEROTHCORE_REALMLIST,
@@ -103,11 +104,25 @@ const PreferencesDialog = ({ close }: Props) => {
                 }
         };
 
+        const utils = api.useContext();
+        const filePicker = api.general.filePicker.useMutation();
+        const stageUpdate = api.mados.stageUpdate.useMutation({
+                onSuccess: () => utils.mados.status.invalidate()
+        });
+        const chooseUpdate = async () => {
+                const result = await filePicker.mutateAsync({
+                        title: 'Choose a Mados test build',
+                        properties: ['openFile'],
+                        filters: [{ name: 'Windows executable', extensions: ['exe'] }]
+                });
+                if (!result.canceled) stageUpdate.mutate(result.path[0]);
+        };
+
         const inputClassName =
                 'rounded border border-text bg-dark/60 p-2 text-sm text-text placeholder:text-textDark focus:border-primary focus:outline-none';
 
         return (
-                <div className="dialog">
+                <div className={isMadosLauncher ? "dialog max-h-[calc(100vh_-_28px)] w-[calc(100%_-_28px)] max-w-[400px] overflow-y-auto" : "dialog"}>
                         <CloseButton close={close} />
                         <h2 className="color mb-2 text-xl">Settings</h2>
 
@@ -137,13 +152,17 @@ const PreferencesDialog = ({ close }: Props) => {
                                         setValue={v => setPref.mutateAsync({ cleanWdb: v })}
                                         label="Clean WDB on each launch"
                                 />
-                                <CheckboxInput
-                                        value={pref?.borderlessFullscreen ?? true}
-                                        setValue={v =>
-                                                setPref.mutateAsync({ borderlessFullscreen: v })
-                                        }
-                                        label="Borderless fullscreen when maximized (turn off for Mac / Proton)"
-                                />
+                                {!isMadosLauncher && (
+                                        <CheckboxInput
+                                                value={pref?.borderlessFullscreen ?? true}
+                                                setValue={v =>
+                                                        setPref.mutateAsync({ borderlessFullscreen: v })
+                                                }
+                                                label={remasteredTest
+                                                        ? 'Borderless fullscreen (HD client)'
+                                                        : 'Borderless fullscreen when maximized (turn off for Mac / Proton)'}
+                                        />
+                                )}
                                 <div className="mt-3 flex flex-col gap-1 pl-2">
                                         <label htmlFor="realm-list" className="text-sm text-text">
                                                 Trinitycore realmlist server
@@ -187,6 +206,22 @@ const PreferencesDialog = ({ close }: Props) => {
                                 </div>
                         </div>
 
+                        {isMadosLauncher && !isMadosRelease && (
+                                <div className="flex flex-col">
+                                        <h3 className="color text-lg">Update</h3>
+                                        <TextButton icon={Download} loading={stageUpdate.isLoading || filePicker.isLoading}
+                                                onClick={() => { void chooseUpdate().catch(() => {}); }}>
+                                                Choose test build
+                                        </TextButton>
+                                        {(stageUpdate.error || filePicker.error || stageUpdate.isSuccess) && (
+                                                <p role="status" className="pl-2 text-sm text-textDark">
+                                                        {stageUpdate.error?.message ?? filePicker.error?.message ??
+                                                                (stageUpdate.data ? 'Update ready.' : 'This build is already installed.')}
+                                                </p>
+                                        )}
+                                </div>
+                        )}
+
                         <div className="flex flex-col">
                                 <h3 className="color text-lg">Launcher</h3>
                                 <CheckboxInput
@@ -199,42 +234,53 @@ const PreferencesDialog = ({ close }: Props) => {
                                         setValue={v => setPref.mutateAsync({ rememberPosition: v })}
                                         label="Remember position & size of launcher window"
                                 />
-                                <div className="mt-3 flex flex-col gap-1 pl-2">
-                                        <label
-                                                htmlFor="launcher-update-url"
-                                                className="text-sm text-text"
-                                        >
-                                                Game update server
-                                        </label>
-                                        <input
-                                                id="launcher-update-url"
-                                                className={inputClassName}
-                                                value={launcherUpdateUrl}
-                                                onChange={event =>
-                                                        setLauncherUpdateUrl(event.target.value)
-                                                }
-                                                onBlur={persistLauncherUpdateUrl}
-                                                onKeyDown={event => {
-                                                        if (event.key === 'Enter') {
-                                                                event.preventDefault();
-                                                                event.currentTarget.blur();
-                                                        }
-                                                }}
-                                                placeholder={DEFAULT_LAUNCHER_UPDATE_URL}
-                                        />
-                                        <span className="text-xs text-textDark">
-                                                Changing this will automatically recheck for game updates.
-                                        </span>
-                                </div>
-                                <TextButton
-                                        icon={Download}
-                                        onClick={() => {
-                                                close();
-                                                update.mutateAsync(true);
-					}}
-				>
-					Force update
-				</TextButton>
+                                {!isMadosLauncher && (
+                                        <>
+                                                <div className="mt-3 flex flex-col gap-1 pl-2">
+                                                        <label
+                                                                htmlFor="launcher-update-url"
+                                                                className="text-sm text-text"
+                                                        >
+                                                                Game update server
+                                                        </label>
+                                                        <input
+                                                                id="launcher-update-url"
+                                                                className={inputClassName}
+                                                                value={launcherUpdateUrl}
+                                                                disabled={remasteredTest}
+                                                                onChange={event =>
+                                                                        setLauncherUpdateUrl(event.target.value)
+                                                                }
+                                                                onBlur={persistLauncherUpdateUrl}
+                                                                onKeyDown={event => {
+                                                                        if (event.key === 'Enter') {
+                                                                                event.preventDefault();
+                                                                                event.currentTarget.blur();
+                                                                        }
+                                                                }}
+                                                                placeholder={DEFAULT_LAUNCHER_UPDATE_URL}
+                                                        />
+                                                        <span className="text-xs text-textDark">
+                                                                {remasteredTest
+                                                                        ? 'This HD test uses locally installed patch packs.'
+                                                                        : 'Changing this will automatically recheck for game updates.'}
+                                                        </span>
+                                                </div>
+                                                <TextButton
+                                                        icon={Download}
+                                                        disabled={remasteredTest}
+                                                        aria-disabled={remasteredTest}
+                                                        onClick={() => {
+                                                                if (remasteredTest) return;
+                                                                close();
+                                                                update.mutateAsync(true);
+                                                        }}
+                                                >
+                                                        Force update
+                                                </TextButton>
+                                        </>
+                                )}
+
 			</div>
 		</div>
 	);

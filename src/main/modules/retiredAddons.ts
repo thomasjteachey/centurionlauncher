@@ -139,6 +139,21 @@ const accountFolders = async (clientDir: string) => {
 	return accounts;
 };
 
+export const migrateAddonSaves = async (clientDir: string, addons: string[]) => {
+	let copied = 0;
+	for (const account of await accountFolders(clientDir)) {
+		for (const sv of await entriesNamed(account.dir, ['SavedVariables'])) {
+			copied += await migrateFolder(sv, path.join(account.dir, 'SavedVariables.lua'), addons);
+		}
+		for (const character of account.characters) {
+			for (const sv of await entriesNamed(character, ['SavedVariables'])) {
+				copied += await migrateFolder(sv, path.join(character, 'SavedVariables.lua'), addons);
+			}
+		}
+	}
+	return copied;
+};
+
 // Moves the settings of the retired CENTURION_ addons over to the default UI's
 // saved variables, then deletes the addon folders. Runs only while one of
 // those folders is still installed, so it happens once per install; a fresh
@@ -159,17 +174,7 @@ export const retireCenturionAddons = async (clientDir: string) => {
 
 	const names = [...new Set(installed.map(d => path.basename(d)))];
 	try {
-		let copied = 0;
-		for (const account of await accountFolders(clientDir)) {
-			for (const sv of await entriesNamed(account.dir, ['SavedVariables'])) {
-				copied += await migrateFolder(sv, path.join(account.dir, 'SavedVariables.lua'), RETIRED_ADDONS);
-			}
-			for (const character of account.characters) {
-				for (const sv of await entriesNamed(character, ['SavedVariables'])) {
-					copied += await migrateFolder(sv, path.join(character, 'SavedVariables.lua'), RETIRED_ADDONS);
-				}
-			}
-		}
+		const copied = await migrateAddonSaves(clientDir, RETIRED_ADDONS);
 		void Logger.log(`Retired addons: copied ${copied} saved setting(s) into the default UI's saved variables`);
 	} catch (e) {
 		void Logger.log(`Retired addons: could not copy their settings, leaving the addons installed: ${e}`);

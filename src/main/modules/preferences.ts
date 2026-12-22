@@ -16,15 +16,17 @@ import {
 	type PreferencesSchema as PreferencesData
 } from '~common/schemas';
 import { omit } from '~common/utils';
+import { isLocalTestLauncher, isMadosLauncher, isMadosRelease, localTestTitle } from '~common/launcherMode';
 
 import { getCompatibilityRuntime } from './compatibility';
 
 // The portable target sets PORTABLE_EXECUTABLE_DIR from its extractor stub. An
 // unpacked build has no stub — needed under Proton, where the self-extractor is
 // an extra failure point — so derive the same directory from the executable.
-const portableDir =
-	process.env.PORTABLE_EXECUTABLE_DIR ??
-	(app.isPackaged ? path.dirname(app.getPath('exe')) : undefined);
+const portableDir = isLocalTestLauncher && !isMadosRelease
+	? undefined
+	: process.env.PORTABLE_EXECUTABLE_DIR ??
+	  (app.isPackaged ? path.dirname(app.getPath('exe')) : undefined);
 
 const migrateLegacyDefaults = (
 	json: Record<string, unknown>
@@ -60,9 +62,11 @@ abstract class Preferences {
 		})
 	);
 
-	static readonly userDataDir = portableDir
-		? path.join(portableDir, '.launcher')
-		: app.getPath('userData');
+	static readonly userDataDir = isLocalTestLauncher && !isMadosRelease
+		? path.join(app.getPath('appData'), localTestTitle)
+		: portableDir
+		  ? path.join(portableDir, '.launcher')
+		  : app.getPath('userData');
 
 	static async load() {
 		await fs.ensureDir(this.userDataDir);
@@ -73,7 +77,7 @@ abstract class Preferences {
 			return enforceRealmVisibility(
 				PreferencesSchema.parse({
 					...json,
-					reopenLauncher: json.reopenLauncher ?? isWine,
+					reopenLauncher: json.reopenLauncher ?? (isMadosLauncher || isWine),
 					// A settings.json that predates this flag belongs to a player who has
 					// already been running the game, so treat their client as initialised.
 					// Defaulting to false would re-seed the display keys one last time and
@@ -86,7 +90,7 @@ abstract class Preferences {
 		} catch (e) {
 			return enforceRealmVisibility(
 				PreferencesSchema.parse({
-					reopenLauncher: isWine,
+					reopenLauncher: isMadosLauncher || isWine,
 					isPortable: !!portableDir,
 					clientDir: portableDir
 				})
@@ -100,15 +104,19 @@ abstract class Preferences {
 
 	static set data(newData: Partial<Omit<PreferencesData, 'portableDir'>>) {
 		const parsed = PreferencesSchema.parse({ ...this.#data, ...newData });
-		this.#data = enforceRealmVisibility(parsed);
-		void fs.writeJSON(
-			path.join(this.userDataDir, 'settings.json'),
-			omit(
-				this.#data,
-				portableDir ? ['isPortable', 'clientDir'] : ['isPortable']
-			),
-			{ spaces: 2 }
+		const preferences = enforceRealmVisibility(parsed);
+		const settingsPath = path.join(this.userDataDir, 'settings.json');
+		const settings = omit(
+			preferences,
+			portableDir ? ['isPortable', 'clientDir'] : ['isPortable']
 		);
+
+		if (isLocalTestLauncher) {
+			fs.writeJSONSync(settingsPath, settings, { spaces: 2 });
+		} else {
+			void fs.writeJSON(settingsPath, settings, { spaces: 2 });
+		}
+		this.#data = preferences;
 	}
 
 	static async isValidClientDir(clientDir?: string) {

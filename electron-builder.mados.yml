@@ -1,0 +1,17 @@
+appId: com.centurionpvp.madostest
+productName: Centurion
+directories:
+  buildResources: build
+  output: dist-mados
+extraMetadata:
+  main: out-mados/main/index.js
+files:
+  - out-mados/**/*
+npmRebuild: false
+electronLanguages: en
+win:
+  executableName: CenturionMadosLauncher
+  artifactName: CenturionMadosLauncher.${ext}
+  target:
+    - portable
+publish: null

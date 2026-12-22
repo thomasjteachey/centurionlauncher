@@ -1,0 +1,419 @@
+import { createHash, randomUUID } from 'node:crypto';
+import { createReadStream, createWriteStream } from 'node:fs';
+import { unlink } from 'node:fs/promises';
+import { dirname, join, relative, resolve } from 'node:path';
+import { pipeline } from 'node:stream/promises';
+
+import fs from 'fs-extra';
+import yauzl from 'yauzl-promise';
+import { z } from 'zod';
+
+import { DEFAULT_LAUNCHER_UPDATE_URL, FileMap } from '~common/constants';
+
+import resumableFetch from './resumableFetch';
+import { migrateAddonSaves } from './retiredAddons';
+import updateFetch from './updateFetch';
+
+declare const __MADOS_RELEASE__: { version: string; manifestSHA256: string };
+
+const release = __MADOS_RELEASE__;
+const scratchName = '.launcher/mados-download';
+const stateName = '.launcher/mados-install.json';
+const markerName = 'CenturionOptions/LiveGraphics.enabled';
+const packName = 'CenturionOptions/ActiveTestPacks.txt';
+const nativeUiArchive = 'data/patch-r.mpq';
+const previousUiAddons = [
+	'CENTURION_Balin', 'CENTURION_BotStats', 'CENTURION_ForeverPane', 'CENTURION_GMOnline',
+	'CENTURION_Nameplates', 'CENTURION_RemasteredUI', 'WaystoneHD'
+];
+const knownPacks = ['hd-creatures', 'hd-textures', 'hd-spells', 'hd-bgs', 'hd-misc', 'hd-players', 'world-terrain'];
+
+const fileSchema = z.object({
+	path: z.string().min(1),
+	size: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
+	sha256: z.string().regex(/^[0-9a-f]{64}$/)
+});
+const manifestSchema = z.object({
+	schema: z.literal(1),
+	release: z.string().regex(/^\d+\.\d+\.\d+$/),
+	archives: z.array(fileSchema).min(1),
+	runtime: z.array(fileSchema).min(1),
+	bundle: fileSchema
+});
+type FileEntry = z.infer<typeof fileSchema>;
+type Manifest = z.infer<typeof manifestSchema>;
+type InstallState = { release: string; complete: boolean };
+export type ReleaseProgress = { done: number; total: number; phase: string };
+
+const feedRoot = (version: string) =>
+	new URL(`mados/${version}/`, DEFAULT_LAUNCHER_UPDATE_URL);
+const fileKey = (name: string) => name.toLowerCase();
+const samePath = (a: string, b: string) => process.platform === 'win32' ? fileKey(a) === fileKey(b) : a === b;
+
+function validateRelative(name: string) {
+	if (name.split('/').some(part => !/^[a-z0-9_-][a-z0-9_.-]*$/i.test(part) ||
+		part.endsWith('.') || /^(?:aux|nul|prn|con|com[1-9]|lpt[1-9])(?:\.|$)/i.test(part))) {
+		throw new Error('The Mados manifest contains an invalid file path.');
+	}
+}
+
+function validateManifest(manifest: Manifest, version: string) {
+	if (manifest.release !== version || manifest.bundle.path !== 'runtime.zip') {
+		throw new Error('The Mados manifest belongs to a different release.');
+	}
+	const names = new Set<string>();
+	for (const file of [...manifest.archives, ...manifest.runtime]) {
+		validateRelative(file.path);
+		const key = fileKey(file.path);
+		if (names.has(key)) throw new Error('The Mados manifest contains a duplicate file.');
+		names.add(key);
+	}
+	for (const file of manifest.archives) {
+		if (!/^(?:Data\/(?:enUS\/)?[\w-]+\.MPQ|CenturionOptions\/(?:ModelProfiles|DisabledGraphics\/Data)\/[\w-]+\.MPQ|doublejump\/\d+\.djs)$/i.test(file.path)) {
+			throw new Error('The Mados manifest contains an unsupported archive path.');
+		}
+	}
+	for (const file of manifest.runtime) {
+		if (!/^(?:(?:WowClient64\.exe|XvidDecoder\.dll|msvcp140(?:_atomic_wait)?\.dll|vcruntime140(?:_1)?\.dll)$|(?:Vulkan|HD|Cameras|CataWater|DLSS|forever_data|FSR|LICENSES)\/|Interface\/AddOns\/(?:CENTURION_ForeverPane|CENTURION_Nameplates|CENTURION_RemasteredUI|CENTURION_Balin|CENTURION_BotStats|CENTURION_GMOnline|WaystoneHD)\/)/i.test(file.path)) {
+			throw new Error('The Mados manifest contains an unsupported runtime file.');
+		}
+		if (names.has(nativeUiArchive) && /^Interface\/AddOns\//i.test(file.path)) {
+			throw new Error('The native Centurion UI release contains a duplicate add-on.');
+		}
+	}
+	for (const required of ['wowclient64.exe', 'xviddecoder.dll', 'msvcp140.dll', 'msvcp140_atomic_wait.dll', 'vcruntime140.dll', 'vcruntime140_1.dll',
+		'forever_data/ar_world_light.txt', 'data/common.mpq', 'data/enus/locale-enus.mpq', 'data/patch-f.mpq', 'data/patch-g.mpq', 'data/patch-h.mpq', 'data/patch-l.mpq',
+		'data/patch-t.mpq', 'data/patch-u.mpq', 'data/patch-v.mpq', 'centurionoptions/disabledgraphics/data/patch-y.mpq',
+		'centurionoptions/modelprofiles/stock.mpq', 'centurionoptions/modelprofiles/original.mpq',
+		'centurionoptions/modelprofiles/players.mpq', 'centurionoptions/modelprofiles/all.mpq']) {
+		if (!names.has(required)) throw new Error('A required Mados file is missing from the manifest.');
+	}
+}
+
+export class InstallPaths {
+	private checkedDirectories = new Set<string>();
+	constructor(readonly root: string) {}
+
+	async file(name: string, ignoreMissing = false) {
+		// All metadata paths come from this module or from the authenticated manifest.
+		const path = resolve(this.root, name);
+		const underRoot = relative(this.root, path);
+		if (underRoot.startsWith('..') || !underRoot) throw new Error('The update path is outside the game folder.');
+
+		const parent = dirname(path);
+		if (!this.checkedDirectories.has(parent)) {
+			const parts = relative(this.root, parent).split(/[\\/]/).filter(Boolean);
+			let current = this.root;
+			for (const part of parts) {
+				current = join(current, part);
+				try {
+					const info = await fs.lstat(current);
+					if (!info.isDirectory() || !samePath(await fs.realpath(current), current)) {
+						throw new Error('A game folder resolves outside the installation. Move it into the game folder before updating.');
+					}
+				} catch (error) {
+					if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+					if (ignoreMissing) return path;
+					await fs.mkdir(current);
+				}
+			}
+			this.checkedDirectories.add(parent);
+		}
+		try {
+			const info = await fs.lstat(path);
+			if (!info.isFile()) throw new Error('A file to be updated is linked or is a directory.');
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+		}
+		return path;
+	}
+}
+
+async function sha256(file: string) {
+	const hash = createHash('sha256');
+	for await (const chunk of createReadStream(file)) hash.update(chunk);
+	return hash.digest('hex');
+}
+
+async function matches(path: string, spec: FileEntry) {
+	try {
+		return (await fs.stat(path)).size === spec.size && (await sha256(path)) === spec.sha256;
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+		throw error;
+	}
+}
+
+async function writeText(file: string, text: string) {
+	const staged = `${file}.${randomUUID()}.tmp`;
+	try {
+		await fs.writeFile(staged, text, { flag: 'wx' });
+		await fs.rename(staged, file);
+	} finally {
+		await safeUnlink(staged);
+	}
+}
+
+async function safeUnlink(file: string) {
+	try {
+		await unlink(file);
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+	}
+}
+
+export async function readInstallState(root: string): Promise<InstallState | undefined> {
+	const file = await new InstallPaths(root).file(stateName, true);
+	return fs.readJson(file).catch(error => {
+		if (error.code !== 'ENOENT') throw error;
+		return undefined;
+	});
+}
+
+async function fetchManifest() {
+	if (!/^\d+\.\d+\.\d+$/.test(release.version) || !/^[0-9a-f]{64}$/.test(release.manifestSHA256)) {
+		throw new Error('This launcher has no published Mados release configured.');
+	}
+	const url = new URL('manifest.json', feedRoot(release.version));
+	const response = await updateFetch(url.href, { redirect: 'error', size: 8 * 1024 * 1024, timeout: 30000 });
+	if (!response.ok) throw new Error(`The Mados update server returned ${response.status}.`);
+	const bytes = await response.buffer();
+	if (createHash('sha256').update(bytes).digest('hex') !== release.manifestSHA256) {
+		throw new Error('The Mados update manifest did not match this launcher.');
+	}
+	const manifest = manifestSchema.parse(JSON.parse(bytes.toString('utf8')));
+	validateManifest(manifest, release.version);
+	return manifest;
+}
+
+type Transfer = (entry: FileEntry, output: string, report: (bytes: number) => void) => Promise<void>;
+
+const download: Transfer = async (entry, output, report) => {
+	const name = entry.path === 'runtime.zip' ? entry.path : `assets/${entry.sha256}.bin`;
+	const url = new URL(name, feedRoot(release.version));
+	for (const force of [false, true]) {
+		await resumableFetch(url.href, output, progress => {
+			report(Math.min(entry.size, progress.done + progress.initialPartial));
+		}, { throttle: 200, force });
+		if (await matches(output, entry)) return;
+		await safeUnlink(output);
+	}
+	throw new Error(`Downloaded file did not pass verification (${entry.path}). Retry Update.`);
+};
+
+const archiveAlternates: Record<string, string> = {
+	'CenturionOptions/DisabledGraphics/Data/patch-Y.MPQ': 'Data/patch-Y.MPQ',
+	'CenturionOptions/ModelProfiles/all.MPQ': 'Data/patch-Z.MPQ'
+};
+
+async function legacyCaches(root: string, folder: 'cached' | 'downloads' = 'cached') {
+	const cache = join(root, '.launcher', folder);
+	if (!(await fs.pathExists(cache))) return [];
+	if (!(await fs.lstat(cache)).isDirectory() || !samePath(await fs.realpath(cache), cache)) {
+		throw new Error('The legacy patch cache is linked outside the game folder.');
+	}
+	const files: string[] = [];
+	const visit = async (parent: string) => {
+		for (const item of await fs.readdir(parent, { withFileTypes: true })) {
+			const path = join(parent, item.name);
+			if (item.isDirectory()) {
+				if (!samePath(await fs.realpath(path), path)) throw new Error('The legacy cache contains a linked path.');
+				await visit(path);
+			} else if (item.isFile()) {
+				files.push(path);
+			} else {
+				throw new Error('The legacy cache contains a linked path.');
+			}
+		}
+	};
+	await visit(cache);
+	return files;
+}
+
+async function transferArchives(paths: InstallPaths, manifest: Manifest, caches: string[],
+	report: (value: ReleaseProgress) => void, transfer: Transfer) {
+	const usedObjects = new Map<string, string>();
+	const pending: Array<{ entry: FileEntry; target: string; reusable?: string; installedSize: number }> = [];
+	for (const entry of manifest.archives) {
+		const target = await paths.file(entry.path);
+		if (await matches(target, entry)) {
+			usedObjects.set(entry.sha256, target);
+			continue;
+		}
+		const alternate = archiveAlternates[entry.path];
+		const candidates = caches.filter(cache => fileKey(cache.split(/[\\/]/).at(-1) ?? '') === fileKey(entry.path.split('/').at(-1) ?? ''));
+		if (alternate) candidates.unshift(await paths.file(alternate, true));
+		const reusable = await firstMatch(candidates, entry);
+		const installedSize = (await fs.stat(target).catch(e => {
+			if (e.code !== 'ENOENT') throw e;
+		}))?.size ?? 0;
+		pending.push({ entry, target, reusable, installedSize });
+	}
+	const total = pending.reduce((bytes, task) => bytes + (task.reusable ? 0 : task.entry.size), 0);
+	let done = 0;
+	// Install files that free space first. Only one archive is staged at a time.
+	pending.sort((a, b) => (b.installedSize - b.entry.size) - (a.installedSize - a.entry.size));
+	for (const task of pending) {
+		const { entry, target, reusable } = task;
+		report({ done, total, phase: 'Installing game archives' });
+		const installed = usedObjects.get(entry.sha256);
+		if (installed && await matches(installed, entry)) {
+			const link = target + '.' + randomUUID() + '.tmp';
+			try {
+				await fs.link(installed, link);
+				await fs.rename(link, target);
+				continue;
+			} catch (error) {
+				if (!['EXDEV', 'ENOTSUP', 'EOPNOTSUPP', 'EPERM'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error;
+			} finally {
+				await safeUnlink(link);
+			}
+		}
+		if (reusable && await matches(reusable, entry)) {
+			await fs.rename(reusable, target);
+			usedObjects.set(entry.sha256, target);
+			continue;
+		}
+		const staged = await paths.file(`${scratchName}/${entry.sha256}.bin`);
+		await paths.file(`${scratchName}/${entry.sha256}.bin.partial`, true);
+		await transfer(entry, staged, bytes => report({ done: done + bytes, total, phase: 'Downloading game archives' }));
+		if (!(await matches(staged, entry))) throw new Error(`Failed to verify ${entry.path}.`);
+		await fs.rename(staged, target);
+		usedObjects.set(entry.sha256, target);
+		done += entry.size;
+	}
+}
+
+async function firstMatch(candidates: string[], entry: FileEntry) {
+	for (const candidate of candidates) {
+		if (await matches(candidate, entry)) return candidate;
+	}
+	return undefined;
+}
+
+async function installRuntime(paths: InstallPaths, manifest: Manifest,
+	report: (value: ReleaseProgress) => void, transfer: Transfer) {
+	const bundle = await paths.file(`${scratchName}/runtime.zip`);
+	await paths.file(`${scratchName}/runtime.zip.partial`, true);
+	await transfer(manifest.bundle, bundle, bytes => {
+		report({ done: bytes, total: manifest.bundle.size, phase: 'Downloading renderer and dependencies' });
+	});
+	if (!(await matches(bundle, manifest.bundle))) throw new Error('Failed to verify the Mados runtime bundle.');
+
+	const expected = new Map(manifest.runtime.map(entry => [entry.path, entry]));
+	const zip = await yauzl.open(bundle);
+	const staged = await paths.file(`${scratchName}/runtime-file.pending`);
+	try {
+		report({ done: 0, total: 0, phase: 'Installing renderer and dependencies' });
+		for await (const file of zip) {
+			const spec = expected.get(file.filename);
+			if (!spec || file.uncompressedSize !== spec.size) throw new Error('Unexpected file in the Mados runtime bundle.');
+			expected.delete(file.filename);
+			const target = await paths.file(spec.path);
+			if (await matches(target, spec)) continue;
+			// These shared addons are only shipped as defaults. Existing player copies take precedence.
+			if (/^Interface\/AddOns\/(CENTURION_Balin|CENTURION_BotStats|CENTURION_GMOnline)\//i.test(spec.path) &&
+				await fs.pathExists(target)) continue;
+			await safeUnlink(staged);
+			await pipeline(await zip.openReadStream(file), createWriteStream(staged, { flags: 'wx' }));
+			if (!(await matches(staged, spec))) throw new Error(`Failed to verify ${spec.path}.`);
+			await fs.rename(staged, target);
+		}
+		if (expected.size !== 0) throw new Error('The runtime bundle is missing a Mados file.');
+	} finally {
+		await zip.close();
+		await safeUnlink(staged);
+	}
+	await safeUnlink(bundle);
+}
+
+const retired = [
+	'WoW.exe', 'WoW.zip', 'DivxDecoder.dll', 'dinput8.dll', 'CenturionLauncher.zip',
+	'Data/patch-Z.MPQ', 'Data/patch-P.MPQ', 'Data/patch-Y.MPQ', 'Data/enUS/patch-enUS-V.MPQ',
+	'Data/enUS/patch-enUS-X.MPQ'
+];
+
+async function retireNativeUiAddons(paths: InstallPaths) {
+	const installed = [];
+	for (const name of previousUiAddons) {
+		const toc = await paths.file(`Interface/AddOns/${name}/${name}.toc`, true);
+		const directory = dirname(toc);
+		if (await fs.pathExists(directory)) installed.push({ name, directory });
+	}
+	if (!installed.length) return;
+
+	// New releases use the account and character SavedVariables.lua files.
+	await migrateAddonSaves(paths.root, installed.map(addon => addon.name));
+	for (const { name, directory } of installed) {
+		const backup = await paths.file(`.launcher/retired-ui/${name}-${randomUUID()}`);
+		await fs.rename(directory, backup);
+	}
+}
+
+async function finishInstall(paths: InstallPaths, manifest: Manifest) {
+	const kept = new Set([...manifest.archives, ...manifest.runtime].map(entry => fileKey(entry.path)));
+	const managed = Object.values(FileMap).flatMap(meta =>
+		(meta.files ?? []).concat(meta.removeWhenUnused ?? []).map(name => `${meta.extractPath}/${name}`));
+	for (const name of new Set([...retired, ...managed])) {
+		const safe = name.replace(/\\/g, '/').replace(/^\.\//, '');
+		if (!safe || kept.has(fileKey(safe)) || /^(?:WTF|Interface|Fonts|Screenshots|\.launcher)\//i.test(safe)) continue;
+		const file = await paths.file(safe, true);
+		await safeUnlink(file);
+	}
+	for (const folder of ['cached', 'downloads'] as const) {
+		const cache = join(paths.root, '.launcher', folder);
+		if (!(await fs.pathExists(cache))) continue;
+		await legacyCaches(paths.root, folder);
+		await fs.remove(cache);
+	}
+
+	const active = await paths.file(packName);
+	if (!(await fs.pathExists(active))) {
+		const previous = await fs.readJson(await paths.file('.launcher/settings.json', true), { throws: false }).catch(error => {
+			if (error.code !== 'ENOENT') throw error;
+			return undefined;
+		});
+		const selection = Array.isArray(previous?.optionalPatches)
+			? knownPacks.filter(pack => previous.optionalPatches.includes(pack))
+			: [];
+		await writeText(active, (selection.join(',') || 'none') + '\n');
+	}
+	const marker = await paths.file(markerName);
+	if (!(await fs.pathExists(marker))) {
+		const config = await paths.file('WTF/Config.wtf');
+		const text = await fs.readFile(config, 'utf8').catch(error => {
+			if (error.code !== 'ENOENT') throw error;
+			return '';
+		});
+		const next = text.replace(/^\s*SET\s+gxApi\s+[^\r\n]*(?:\r?\n|$)/gim, '').trimEnd();
+		await writeText(config, (next ? next + '\r\n' : '') + 'SET gxApi "vulkan"\r\n');
+		await writeText(marker, 'Centurion in-game graphics packs\n');
+	}
+}
+
+export async function migrateMados(root: string, report: (value: ReleaseProgress) => void) {
+	report({ done: 0, total: 0, phase: 'Checking the Mados release' });
+	const manifest = await fetchManifest();
+	return installMadosManifest(root, manifest, report, download);
+}
+
+export async function installMadosManifest(root: string, manifest: Manifest,
+	report: (value: ReleaseProgress) => void, transfer: Transfer) {
+	validateManifest(manifest, manifest.release);
+	const paths = new InstallPaths(await fs.realpath(root));
+	const caches = await legacyCaches(paths.root);
+	const receipt = await paths.file(stateName);
+	await writeText(receipt, JSON.stringify({ release: manifest.release, complete: false }));
+	await transferArchives(paths, manifest, caches, report, transfer);
+	await installRuntime(paths, manifest, report, transfer);
+	await finishInstall(paths, manifest);
+	if (manifest.archives.some(entry => fileKey(entry.path) === nativeUiArchive)) {
+		await retireNativeUiAddons(paths);
+	}
+	const stage = dirname(await paths.file(`${scratchName}/runtime.zip`, true));
+	if (await fs.pathExists(stage)) {
+		if (!samePath(await fs.realpath(stage), stage)) throw new Error('The update workspace is linked outside the installation.');
+		await fs.remove(stage);
+	}
+	await writeText(receipt, JSON.stringify({ release: manifest.release, complete: true }));
+}

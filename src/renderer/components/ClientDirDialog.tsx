@@ -3,6 +3,7 @@ import { useEffect } from 'react';
 
 import { PreferencesSchema } from '~common/schemas';
 import zodResolver from '~renderer/utils/zodResolver';
+import { isLocalTestLauncher as remasteredTest, isMadosLauncher } from '~common/launcherMode';
 import { api } from '~renderer/utils/api';
 
 import TextButton from './styled/TextButton';
@@ -61,11 +62,11 @@ const ClientDirDialog = ({ close }: Props) => {
 
 	return (
 		<form
-			className="dialog"
+			className={isMadosLauncher ? "dialog max-h-[calc(100vh_-_28px)] w-[calc(100%_-_28px)] max-w-[400px] overflow-y-auto" : "dialog"}
 			onSubmit={handleSubmit(async ({ clientDir }) => {
 				try {
 					await setPref.mutateAsync({ clientDir });
-					verify.mutateAsync();
+					if (!remasteredTest) verify.mutateAsync();
 					close();
 				} catch (e) {
 					setError('clientDir', {
@@ -82,7 +83,11 @@ const ClientDirDialog = ({ close }: Props) => {
 			/>
 			<h2 className="color mb-2 text-xl">Install location</h2>
 
-			<p>Locate your WoW Wrath of the Lich King client directory.</p>
+			<p>{isMadosLauncher
+				? 'Choose the Mados test client folder.'
+				: remasteredTest
+				? 'Locate your Centurion Remastered test installation.'
+				: 'Locate your WoW Wrath of the Lich King client directory.'}</p>
 			<div className="flex items-center gap-3">
 				<label htmlFor="clientDir">Install directory:</label>
 				<FilePickerInput

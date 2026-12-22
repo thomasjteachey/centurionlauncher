@@ -1,24 +1,21 @@
 import { useState } from 'react';
 
-import logo from '~renderer/assets/logo.png';
 import { api } from '~renderer/utils/api';
 
+import RealmSwitch from './RealmSwitch';
 import OptionalPatches from './OptionalPatches';
 import Button from './styled/Button';
 
-const RemasteredTest = () => {
-	const saved = api.remastered.packs.useQuery();
+const RemasteredTest = ({ clientDir }: { clientDir?: string }) => {
+	const saved = api.remastered.packs.useQuery(clientDir, { refetchOnMount: 'always' });
 	const launch = api.remastered.play.useMutation();
 	const [selected, setSelected] = useState<string[]>();
 	const [launched, setLaunched] = useState(false);
 	const enabled = selected ?? saved.data ?? [];
 
 	return (
-		<main className="flex grow flex-col gap-4 overflow-auto border border-textDark/10 bg-dark p-8">
-			<header className="flex items-center gap-4">
-				<img src={logo} alt="" />
-				<h1 className="text-2xl">Centurion Remastered Test</h1>
-			</header>
+		<main className="flex min-h-0 grow select-none flex-col gap-4">
+			<RealmSwitch />
 			<OptionalPatches remastered={{
 				enabled,
 				setEnabled: value => {
@@ -26,17 +23,17 @@ const RemasteredTest = () => {
 					setLaunched(false);
 					launch.reset();
 				},
-				busy: saved.isLoading || launch.isLoading
+				busy: saved.isFetching || launch.isLoading
 			}} />
 			<footer className="mt-auto flex items-center justify-between gap-4">
 				<p role="status" className="text-sm text-textDark">
 					{saved.error?.message ?? launch.error?.message ??
-						(launched ? 'Remastered client started.' : 'Patch selections apply when you click Play.')}
+						(launched ? 'Remastered client closed.' : 'Patch selections apply when you click Play.')}
 				</p>
 				<Button
 					primary
 					loading={launch.isLoading}
-					disabled={saved.isLoading || saved.isError}
+					disabled={saved.isFetching || saved.isError}
 					onClick={() => launch.mutate(enabled, { onSuccess: () => setLaunched(true) })}
 				>
 					Play

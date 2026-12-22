@@ -2,6 +2,8 @@ import cls from 'classnames';
 import { useRef, type ReactElement, useEffect, useCallback } from 'react';
 import { createPortal } from 'react-dom';
 
+import { isMadosLauncher } from '~common/launcherMode';
+
 type Props = {
 	clickAway?: boolean;
 	noBlur?: boolean;
@@ -59,7 +61,10 @@ const DialogButton = ({
 					onSubmit={e => e.stopPropagation()}
 					className={cls(
 						'h-full w-full items-center justify-center bg-[transparent] [&[open]]:flex',
-						{ 'backdrop:backdrop-blur-md': !noBlur }
+						{
+							'backdrop:backdrop-blur-md': !noBlur,
+							'fixed inset-0 m-auto max-h-none max-w-none': isMadosLauncher
+						}
 					)}
 				>
 					{typeof dialog === 'function' ? dialog(close) : dialog}
