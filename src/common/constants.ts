@@ -178,10 +178,8 @@ export const FileMap: Record<
 		/** Shown in place of the description while the toggle is on. */
 		enabledHint?: string;
 		/**
-		 * Optional patches that cannot be on at the same time as this one,
-		 * because both install a file under the same name (Lumenveil and WowPadX,
-		 * both retired, each brought their own version.dll). Turning this one on
-		 * turns those off.
+		 * Optional patches that cannot be on at the same time as this one.
+		 * Turning this one on turns those off.
 		 * Declaring it on one side is enough.
 		 */
 		conflictsWith?: string[];
@@ -328,15 +326,9 @@ export const FileMap: Record<
 		extractPath: 'Data',
 		optional: true,
 		label: 'HD Battlegrounds',
-		description: 'Higher detail retail battleground maps',
-		files: ['patch-U.MPQ']
-	},
-	['hd-misc']: {
-		extractPath: 'Data',
-		optional: true,
-		label: 'HD Interface',
-		description: 'Shadowlands style user interface',
-		files: ['patch-L.MPQ']
+		description: 'More detailed battleground maps. Turns off Alt World.',
+		files: ['patch-U.MPQ'],
+		conflictsWith: ['world-terrain']
 	},
 	// Texture normal maps for the client-tweaks DLL (Centurion Graphics >
 	// Lighting > Surfaces > Texture normal maps): a <name>_n.blp for every
@@ -384,7 +376,8 @@ export const FileMap: Record<
 		extractPath: 'Data',
 		optional: true,
 		label: 'Alt World',
-		description: "Reznik's world textures, models, skyboxes and lighting",
+		description: "Reznik's world textures, models, skyboxes and lighting. Turns off HD Battlegrounds.",
+		files: ['patch-Y.MPQ'],
 		removeWhenUnused: ['patch-Y.MPQ']
 	},
 	// Client-side fixes: vanilla stealth movement speed, and stopping spell
@@ -437,6 +430,12 @@ export const activeOptionalPatches = (enabled: string[]) => {
 		active.push(name);
 	}
 	return active.reverse();
+};
+
+export const activeRemasteredPacks = (enabled: string[]) => {
+	const active = activeOptionalPatches(enabled);
+	if (enabled.includes('hd-players')) active.push('hd-players');
+	return active;
 };
 
 /**

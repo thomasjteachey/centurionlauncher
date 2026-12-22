@@ -41,6 +41,10 @@ export const RETIRED_PATCHES: Record<string, RetiredPatch> = {
 	wowpadx: {
 		files: ['version.dll', 'wowpad.ini', 'wowpad.log'],
 		dirs: [['Interface', 'AddOns', 'WowPad']]
+	},
+	'hd-misc': {
+		files: ['Data/patch-L.MPQ'],
+		dirs: []
 	}
 };
 

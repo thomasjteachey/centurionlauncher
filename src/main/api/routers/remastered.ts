@@ -7,6 +7,7 @@ import fs from 'fs-extra';
 import { z } from 'zod';
 
 import {
+	activeRemasteredPacks,
 	DEFAULT_AZEROTHCORE_REALMLIST,
 	DEFAULT_REALMLIST,
 	FileMap,
@@ -241,11 +242,11 @@ export const remasteredRouter = createTRPCRouter({
 			if (input && input !== dir) return [];
 			const receipt = join(dir, 'CenturionOptions', 'ActiveTestPacks.txt');
 			if (!(await fs.pathExists(receipt))) return [];
-			return (await fs.readFile(receipt, 'utf8')).trim().split(',').filter(isTestPack);
+			return activeRemasteredPacks((await fs.readFile(receipt, 'utf8')).trim().split(','));
 		}),
 	play: publicProcedure
 		.input(z.array(z.string().refine(isTestPack)).max(10))
-		.mutation(({ input }) => launchTestClient(getClientDirectory, input))
+		.mutation(({ input }) => launchTestClient(getClientDirectory, activeRemasteredPacks(input)))
 });
 
 const getMadosDirectory = async () => {

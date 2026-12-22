@@ -8,7 +8,7 @@ import fs from 'fs-extra';
 import yauzl from 'yauzl-promise';
 import { z } from 'zod';
 
-import { DEFAULT_LAUNCHER_UPDATE_URL, FileMap } from '~common/constants';
+import { activeRemasteredPacks, DEFAULT_LAUNCHER_UPDATE_URL, FileMap } from '~common/constants';
 
 import resumableFetch from './resumableFetch';
 import { migrateAddonSaves } from './retiredAddons';
@@ -26,7 +26,7 @@ const previousUiAddons = [
 	'CENTURION_Balin', 'CENTURION_BotStats', 'CENTURION_ForeverPane', 'CENTURION_GMOnline',
 	'CENTURION_Nameplates', 'CENTURION_RemasteredUI', 'WaystoneHD'
 ];
-const knownPacks = ['hd-creatures', 'hd-textures', 'hd-spells', 'hd-bgs', 'hd-misc', 'hd-players', 'world-terrain'];
+const retiredInterfaceArchives = ['Data/patch-L.MPQ', 'CenturionOptions/DisabledGraphics/Data/patch-L.MPQ'];
 
 const fileSchema = z.object({
 	path: z.string().min(1),
@@ -68,7 +68,11 @@ function validateManifest(manifest: Manifest, version: string) {
 		if (names.has(key)) throw new Error('The Mados manifest contains a duplicate file.');
 		names.add(key);
 	}
+	const retiredKeys = retiredInterfaceArchives.map(fileKey);
 	for (const file of manifest.archives) {
+		if (retiredKeys.includes(fileKey(file.path))) {
+			throw new Error('The Mados manifest contains a retired interface archive.');
+		}
 		if (!/^(?:Data\/(?:enUS\/)?[\w-]+\.MPQ|CenturionOptions\/(?:ModelProfiles|DisabledGraphics\/Data)\/[\w-]+\.MPQ|doublejump\/\d+\.djs)$/i.test(file.path)) {
 			throw new Error('The Mados manifest contains an unsupported archive path.');
 		}
@@ -82,7 +86,7 @@ function validateManifest(manifest: Manifest, version: string) {
 		}
 	}
 	for (const required of ['wowclient64.exe', 'xviddecoder.dll', 'msvcp140.dll', 'msvcp140_atomic_wait.dll', 'vcruntime140.dll', 'vcruntime140_1.dll',
-		'forever_data/ar_world_light.txt', 'data/common.mpq', 'data/enus/locale-enus.mpq', 'data/patch-f.mpq', 'data/patch-g.mpq', 'data/patch-h.mpq', 'data/patch-l.mpq',
+		'forever_data/ar_world_light.txt', 'data/common.mpq', 'data/enus/locale-enus.mpq', 'data/patch-f.mpq', 'data/patch-g.mpq', 'data/patch-h.mpq',
 		'data/patch-t.mpq', 'data/patch-u.mpq', 'data/patch-v.mpq', 'centurionoptions/disabledgraphics/data/patch-y.mpq',
 		'centurionoptions/modelprofiles/stock.mpq', 'centurionoptions/modelprofiles/original.mpq',
 		'centurionoptions/modelprofiles/players.mpq', 'centurionoptions/modelprofiles/all.mpq']) {
@@ -366,7 +370,7 @@ export async function retireBattlefieldMinimapOverride(root: string) {
 
 async function retireNativeUiAddons(paths: InstallPaths) {
 	await retireBattlefieldMinimapOverride(paths.root);
-	const installed = [];
+	const installed: { name: string; directory: string }[] = [];
 	for (const name of previousUiAddons) {
 		const toc = await paths.file(`Interface/AddOns/${name}/${name}.toc`, true);
 		const directory = dirname(toc);
@@ -386,7 +390,7 @@ async function finishInstall(paths: InstallPaths, manifest: Manifest) {
 	const kept = new Set([...manifest.archives, ...manifest.runtime].map(entry => fileKey(entry.path)));
 	const managed = Object.values(FileMap).flatMap(meta =>
 		(meta.files ?? []).concat(meta.removeWhenUnused ?? []).map(name => `${meta.extractPath}/${name}`));
-	for (const name of new Set([...retired, ...managed])) {
+	for (const name of new Set([...retired, ...retiredInterfaceArchives, ...managed])) {
 		const safe = name.replace(/\\/g, '/').replace(/^\.\//, '');
 		if (!safe || kept.has(fileKey(safe)) || /^(?:WTF|Interface|Fonts|Screenshots|\.launcher)\//i.test(safe)) continue;
 		const file = await paths.file(safe, true);
@@ -400,16 +404,24 @@ async function finishInstall(paths: InstallPaths, manifest: Manifest) {
 	}
 
 	const active = await paths.file(packName);
-	if (!(await fs.pathExists(active))) {
-		const previous = await fs.readJson(await paths.file('.launcher/settings.json', true), { throws: false }).catch(error => {
+	const saved = await fs.readFile(active, 'utf8').catch(error => {
+		if (error.code !== 'ENOENT') throw error;
+		return undefined;
+	});
+	const previous = saved === undefined
+		? await fs.readJson(await paths.file('.launcher/settings.json', true), { throws: false }).catch(error => {
 			if (error.code !== 'ENOENT') throw error;
 			return undefined;
-		});
-		const selection = Array.isArray(previous?.optionalPatches)
-			? knownPacks.filter(pack => previous.optionalPatches.includes(pack))
+		})
+		: undefined;
+	const packs: string[] = saved !== undefined
+		? saved.trim().split(',')
+		: Array.isArray(previous?.optionalPatches)
+			? previous.optionalPatches.filter((pack: unknown) => typeof pack === 'string')
 			: [];
-		await writeText(active, (selection.join(',') || 'none') + '\n');
-	}
+	const selection = activeRemasteredPacks(packs);
+	const normalized = (selection.join(',') || 'none') + '\n';
+	if (saved !== normalized) await writeText(active, normalized);
 	const marker = await paths.file(markerName);
 	if (!(await fs.pathExists(marker))) {
 		const config = await paths.file('WTF/Config.wtf');

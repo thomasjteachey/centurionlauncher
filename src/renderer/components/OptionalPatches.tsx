@@ -1,7 +1,7 @@
 import { Fragment, useState } from 'react';
 import { ShieldCheck } from 'lucide-react';
 
-import { activeOptionalPatches, FileMap, optionalPatchesConflict } from '~common/constants';
+import { activeOptionalPatches, activeRemasteredPacks, FileMap, optionalPatchesConflict } from '~common/constants';
 import { type UpdaterStatus } from '~main/types';
 import { api } from '~renderer/utils/api';
 
@@ -35,7 +35,9 @@ const OptionalPatches = ({ remastered }: { remastered?: RemasteredPacks }) => {
         const isUpdaterBusy = updaterState === 'verifying' || updaterState === 'updating';
         const isMutating = setPref.isLoading || invalidate.isLoading;
         const isLoading = remastered?.busy ?? (isUpdaterBusy || isMutating);
-        const selected = remastered?.enabled ?? pref?.optionalPatches ?? [];
+        const selected = remastered
+                ? activeRemasteredPacks(remastered.enabled)
+                : activeOptionalPatches(pref?.optionalPatches ?? []);
         const patches = Object.entries(FileMap).filter(([, patch]) => patch.optional);
         if (remastered) {
                 patches.push(['hd-players', {
@@ -56,8 +58,7 @@ const OptionalPatches = ({ remastered }: { remastered?: RemasteredPacks }) => {
                                         </div>
                                 )}
                                 {patches.map(([patch, meta]) => {
-                                                const enabled = selected.includes(patch) &&
-                                                        (patch === 'hd-players' || activeOptionalPatches(selected).includes(patch));
+                                                const enabled = selected.includes(patch);
                                                 const result = defenderResult[patch];
                                                 // Windows Defender quarantines some of these files on sight. The
                                                 // player opts in here and Windows asks for permission (UAC). It
@@ -71,18 +72,16 @@ const OptionalPatches = ({ remastered }: { remastered?: RemasteredPacks }) => {
                                                                                 value={enabled}
                                                                                 setValue={async v => {
                                                                                         if (isLoading) return;
-                                                                                        // Turning one on turns off any it conflicts with
-                                                                                        // (Lumenveil and WowPadX share version.dll).
-                                                                                                const others = selected.filter(
+                                                                                        const others = selected.filter(
                                                                                                 p =>
                                                                                                         p !== patch &&
                                                                                                         !(v && optionalPatchesConflict(patch, p))
                                                                                         );
-                                                                                                const next = v ? [...others, patch] : others;
-                                                                                                if (remastered) {
-                                                                                                        remastered.setEnabled(next);
-                                                                                                        return;
-                                                                                                }
+                                                                                        const next = v ? [...others, patch] : others;
+                                                                                        if (remastered) {
+                                                                                                remastered.setEnabled(next);
+                                                                                                return;
+                                                                                        }
                                                                                                 await setPref.mutateAsync({ optionalPatches: next });
                                                                                         await invalidate.mutateAsync();
                                                                                 }}

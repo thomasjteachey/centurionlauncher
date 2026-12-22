@@ -614,9 +614,7 @@ class UpdaterClass extends Observable<UpdaterStatus> {
 		}
 	};
 
-	// Lumenveil and WowPadX are no longer offered: delete what they left in
-	// the client (retiredPatches.ts). Runs before verification, like the
-	// rename migration, and saves the cache straight away.
+	// Retired packs may still have files in the client and launcher cache.
 	#removeRetiredPatches = async (clientDir: string) => {
 		try {
 			const changed = await removeRetiredPatches(clientDir, {
@@ -1052,6 +1050,7 @@ class UpdaterClass extends Observable<UpdaterStatus> {
 				message: 'Preparing files...'
 			};
 
+                        await this.#removeRetiredPatches(clientDir);
                         const inUse = patchesInUse(optionalPatches, realmKey);
                         for (const [name, meta] of Object.entries(FileMap)) {
                                 const shouldUse = inUse.includes(name);
