@@ -8,6 +8,8 @@ import re
 import shutil
 from zipfile import ZipFile, ZIP_DEFLATED
 
+from mados_archive_check import check_archives, configure_parser
+
 CRT = ('msvcp140.dll', 'msvcp140_atomic_wait.dll', 'vcruntime140.dll', 'vcruntime140_1.dll')
 NATIVE_UI = 'Data/patch-R.MPQ'
 RUNTIME_DIRS = ('Cameras', 'CataWater', 'DLSS', 'forever_data', 'FSR', 'LICENSES', 'Vulkan/lumen', 'Vulkan/optim-cata',
@@ -52,6 +54,7 @@ def main():
     parser.add_argument('--crt', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--version', required=True)
+    configure_parser(parser)
     args = parser.parse_args()
     if not re.fullmatch(r'\d+\.\d+\.\d+', args.version):
         raise ValueError('Use a dotted release version')
@@ -63,25 +66,31 @@ def main():
     if b'Centurion/SavedVariables.lua' not in (client / 'WowClient64.exe').read_bytes():
         raise ValueError('The game executable does not contain the native Centurion UI')
     # The test client can have a different terrain experiment parked in the same slot.
-    alt_world = record(ALT_WORLD, args.alt_world)
-    output = args.output.absolute()
-    objects = output / 'assets'
-    objects.mkdir(parents=True, exist_ok=False)
-    archives = [alt_world]
-    shutil.copyfile(args.alt_world, objects / (alt_world['sha256'] + '.bin'))
+    sources = [(ALT_WORLD, args.alt_world)]
     for directory in ARCHIVE_DIRS:
         for file in sorted(walk(client / directory)):
             name = file.relative_to(client).as_posix()
-            if file.suffix.lower() != '.mpq' or name.lower() in OMIT:
-                continue
-            entry = record(name, file)
-            destination = objects / (entry['sha256'] + '.bin')
-            if not destination.exists():
+            if file.suffix.lower() == '.mpq' and name.lower() not in OMIT:
+                sources.append((name, file))
+    count = check_archives(sources, args.mpq_reader)
+    print(f'Verified {count} Mados MPQs', flush=True)
+
+    output = args.output.absolute()
+    objects = output / 'assets'
+    objects.mkdir(parents=True, exist_ok=False)
+    archives = []
+    for name, file in sources:
+        entry = record(name, file)
+        destination = objects / (entry['sha256'] + '.bin')
+        if not destination.exists():
+            if name == ALT_WORLD:
+                shutil.copyfile(file, destination)
+            else:
                 try:
                     os.link(file, destination)
                 except OSError:
                     shutil.copyfile(file, destination)
-            archives.append(entry)
+        archives.append(entry)
     for file in sorted(walk(client / 'doublejump')):
         if file.suffix.lower() != '.djs':
             continue
