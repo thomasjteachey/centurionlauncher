@@ -56,7 +56,8 @@ const publishedManifestHashes: Partial<Record<string, string>> = {
 	'1.2.24': '2ad2e62175ebfb668e88212ed2f074257117e049bb0dd031e7a53f2955d215d2',
 	'1.2.25': '260ec8188f2ff60ee5418ae5a74a27afd9c928d4ad2fee62e4a2d1d796b0f8dd',
 	'1.2.26': 'e05d2213da0af7e5fa48993a07b207cb214662fcc7f03c62ceab4bbb2265fbfc',
-	'1.2.27': '33aa2b058d734de30cb1df2fd01e20a6c996651621b87fece9aed2dfe9434667'
+	'1.2.27': '33aa2b058d734de30cb1df2fd01e20a6c996651621b87fece9aed2dfe9434667',
+	'1.2.28': 'd12a87c91eae82a713cbe627325cee965c124082a123f621a30c7b793e7b18b4'
 };
 
 const versionSchema = z.string().regex(/^\d+\.\d+\.\d+$/);
