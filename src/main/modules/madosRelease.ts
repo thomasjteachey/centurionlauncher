@@ -22,6 +22,8 @@ const stateName = '.launcher/mados-install.json';
 const verifiedName = '.launcher/mados-verified.json';
 const markerName = 'CenturionOptions/LiveGraphics.enabled';
 const packName = 'CenturionOptions/ActiveTestPacks.txt';
+const skyboxArchive = 'centurionoptions/disabledgraphics/data/patch-k.mpq';
+const skyboxPack = 'forever-skyboxes';
 const nativeUiArchive = 'data/patch-r.mpq';
 const previousUiAddons = [
 	'CENTURION_Balin', 'CENTURION_BotStats', 'CENTURION_ForeverPane', 'CENTURION_GMOnline',
@@ -565,7 +567,10 @@ async function finishInstall(paths: InstallPaths, manifest: Manifest) {
 		: Array.isArray(previous?.optionalPatches)
 			? previous.optionalPatches.filter((pack: unknown) => typeof pack === 'string')
 			: [];
-	const selection = activeRemasteredPacks(packs);
+	const hasSkyboxes = manifest.archives.some(entry => fileKey(entry.path) === skyboxArchive || fileKey(entry.path) === 'data/patch-k.mpq');
+	const useSkyboxes = hasSkyboxes && packs.lastIndexOf(skyboxPack) > packs.lastIndexOf('world-terrain');
+	const selection = activeRemasteredPacks(useSkyboxes ? packs.filter(pack => pack !== 'world-terrain') : packs);
+	if (useSkyboxes) selection.push(skyboxPack);
 	if (packs.includes('forever-weather') && manifest.archives.some(entry => fileKey(entry.path) === 'data/patch-j.mpq')) {
 		selection.push('forever-weather');
 	}
