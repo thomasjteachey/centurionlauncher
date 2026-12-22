@@ -54,7 +54,9 @@ const publishedManifestHashes: Partial<Record<string, string>> = {
 	'1.2.22': 'c9c7f37035c114c7ac983d948173feb510afe6c4a2a745881edf1adade690911',
 	'1.2.23': 'a7058dabfa27c53a01041701c242fb5c89febce25ef885ecde2adcef7449a189',
 	'1.2.24': '2ad2e62175ebfb668e88212ed2f074257117e049bb0dd031e7a53f2955d215d2',
-	'1.2.25': '260ec8188f2ff60ee5418ae5a74a27afd9c928d4ad2fee62e4a2d1d796b0f8dd'
+	'1.2.25': '260ec8188f2ff60ee5418ae5a74a27afd9c928d4ad2fee62e4a2d1d796b0f8dd',
+	'1.2.26': 'e05d2213da0af7e5fa48993a07b207cb214662fcc7f03c62ceab4bbb2265fbfc',
+	'1.2.27': '33aa2b058d734de30cb1df2fd01e20a6c996651621b87fece9aed2dfe9434667'
 };
 
 const versionSchema = z.string().regex(/^\d+\.\d+\.\d+$/);
@@ -81,6 +83,7 @@ type InstallState = {
 	migrated?: boolean;
 	nativeUiMigrated?: boolean;
 	verifiedFiles?: boolean;
+	uiRepairVersion?: number;
 };
 type InstalledRelease = { completedAtNs: bigint; files: Map<string, FileEntry> };
 type LocalFile = { path: string; info?: BigIntStats };
@@ -543,8 +546,42 @@ async function retireNativeUiAddons(paths: InstallPaths) {
 	}
 }
 
+// Preserve old UI files outside the client's search paths for recovery.
+async function parkOverride(paths: InstallPaths, source: string) {
+	const backup = await paths.file(`.launcher/retired-ui/${source.slice(paths.root.length + 1).replace(/[\\/]/g, '-')}-${randomUUID()}`);
+	await fs.rename(source, backup);
+}
+
+export async function retireLooseUi(root: string) {
+	const paths = new InstallPaths(await fs.realpath(root));
+	for (const directory of ['FrameXML', 'GlueXML']) {
+		const source = join(paths.root, 'Interface', directory);
+		if (!(await fs.pathExists(source))) continue;
+		if (!samePath(await fs.realpath(dirname(source)), dirname(source))) {
+			throw new Error('The Interface folder points outside the game installation.');
+		}
+		await parkOverride(paths, source);
+	}
+}
+
+async function retireExtraPatches(paths: InstallPaths, kept: Set<string>) {
+	for (const directory of ['Data', 'Data/enUS']) {
+		const parent = join(paths.root, directory);
+		if (!samePath(await fs.realpath(parent), parent)) throw new Error('The game data folder is linked.');
+		const pattern = directory === 'Data' ? /^patch-[0-9a-z]\.mpq$/i : /^patch-enUS-[0-9a-z]\.mpq$/i;
+		for (const file of await fs.readdir(parent, { withFileTypes: true })) {
+			const name = directory + '/' + file.name;
+			if (file.isFile() && pattern.test(file.name) && !kept.has(fileKey(name))) {
+				await parkOverride(paths, join(paths.root, name));
+			}
+		}
+	}
+}
+
 async function finishInstall(paths: InstallPaths, manifest: Manifest) {
 	const kept = new Set([...manifest.archives, ...manifest.runtime].map(entry => fileKey(entry.path)));
+	await retireLooseUi(paths.root);
+	await retireExtraPatches(paths, kept);
 	const managed = Object.values(FileMap).flatMap(meta =>
 		(meta.files ?? []).concat(meta.removeWhenUnused ?? []).map(name => `${meta.extractPath}/${name}`));
 	for (const name of new Set([...retired, ...retiredInterfaceArchives, ...managed])) {
@@ -598,14 +635,14 @@ async function finishInstall(paths: InstallPaths, manifest: Manifest) {
 	}
 }
 
-export async function migrateMados(root: string, report: (value: ReleaseProgress) => void) {
+export async function migrateMados(root: string, report: (value: ReleaseProgress) => void, force = false) {
 	report({ done: 0, total: 0, phase: 'Checking the Mados release' });
 	const manifest = await fetchManifest();
-	return installMadosManifest(root, manifest, report);
+	return installMadosManifest(root, manifest, report, undefined, force);
 }
 
 export async function installMadosManifest(root: string, manifest: Manifest,
-	report: (value: ReleaseProgress) => void, transfer?: Transfer) {
+	report: (value: ReleaseProgress) => void, transfer?: Transfer, force = false) {
 	validateManifest(manifest, manifest.release);
 	report({ done: 0, total: 0, phase: 'Preparing game update' });
 	const paths = new InstallPaths(await fs.realpath(root));
@@ -615,14 +652,15 @@ export async function installMadosManifest(root: string, manifest: Manifest,
 	if (!migrated) report({ done: 0, total: 0, phase: 'Preparing client migration' });
 	const caches = migrated ? [] : await legacyCaches(paths.root);
 	const cacheFile = await paths.file(verifiedName);
-	const cache = parseVerificationCache(await fs.readJson(cacheFile, { throws: false }).catch(error => {
+	const fullCheck = force || state?.uiRepairVersion !== 1;
+	const cache = fullCheck ? new Map<string, string>() : parseVerificationCache(await fs.readJson(cacheFile, { throws: false }).catch(error => {
 		if (error.code !== 'ENOENT') throw error;
 		return undefined;
 	}));
 	const parsedBaseline = baselineSchema.safeParse(state?.complete === true
 		? (state.verifiedFiles && cache.size ? undefined : { release: state.release, completedAtNs: receipt.info?.mtimeNs.toString() })
 		: state?.previous);
-	const baseline = parsedBaseline.success ? parsedBaseline.data : undefined;
+	const baseline = !fullCheck && parsedBaseline.success ? parsedBaseline.data : undefined;
 	const installed = await loadInstalledRelease(baseline);
 	const verified = new VerifiedFiles(cache, installed);
 	let nativeUiMigrated = state?.nativeUiMigrated === true ||
@@ -666,6 +704,6 @@ export async function installMadosManifest(root: string, manifest: Manifest,
 	}
 	await verified.save(cacheFile, true);
 	await writeText(receipt.path, JSON.stringify({
-		release: manifest.release, complete: true, verifiedFiles: true, nativeUiMigrated
+		release: manifest.release, complete: true, verifiedFiles: true, uiRepairVersion: 1, nativeUiMigrated
 	}));
 }

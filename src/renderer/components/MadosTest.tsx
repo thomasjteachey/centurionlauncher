@@ -69,6 +69,12 @@ const MadosTest = ({ clientDir }: { clientDir?: string }) => {
 				<progress aria-label={progressLabel} className="update-progress"
 					max={100} value={progressPercent} />
 			)}
+			{isMadosRelease && !launcherUpdate && (gameStatus === 'play' || gameUpdate) && (
+				<button type="button" disabled={busy} className="self-end px-2 text-sm text-textDark hover:text-text disabled:opacity-50"
+					onClick={() => { launch.reset(); update.mutate({ force: true }); }}>
+					Force Update
+				</button>
+			)}
 			{buttonLabel && (
 				<button type="button" disabled={busy || (!available && !canPlay)}
 					onClick={() => {
