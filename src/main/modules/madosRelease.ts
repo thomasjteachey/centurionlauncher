@@ -25,6 +25,10 @@ const packName = 'CenturionOptions/ActiveTestPacks.txt';
 const skyboxArchive = 'centurionoptions/disabledgraphics/data/patch-k.mpq';
 const skyboxPack = 'forever-skyboxes';
 const nativeUiArchive = 'data/patch-r.mpq';
+const managedAddonFiles = new Set([
+	'interface/addons/centurion_gmminimaplayout/minimaplayout.lua',
+	'interface/addons/centurion_gmminimaplayout/centurion_gmminimaplayout.toc'
+]);
 const previousUiAddons = [
 	'CENTURION_Balin', 'CENTURION_BotStats', 'CENTURION_ForeverPane', 'CENTURION_GMOnline',
 	'CENTURION_Nameplates', 'CENTURION_RemasteredUI', 'WaystoneHD'
@@ -49,7 +53,8 @@ const publishedManifestHashes: Partial<Record<string, string>> = {
 	'1.2.20': '3673a106e0370bca392594cedf65bdb7fb5a58e888565fb6f1668ad3aa3d38f8',
 	'1.2.22': 'c9c7f37035c114c7ac983d948173feb510afe6c4a2a745881edf1adade690911',
 	'1.2.23': 'a7058dabfa27c53a01041701c242fb5c89febce25ef885ecde2adcef7449a189',
-	'1.2.24': '2ad2e62175ebfb668e88212ed2f074257117e049bb0dd031e7a53f2955d215d2'
+	'1.2.24': '2ad2e62175ebfb668e88212ed2f074257117e049bb0dd031e7a53f2955d215d2',
+	'1.2.25': '260ec8188f2ff60ee5418ae5a74a27afd9c928d4ad2fee62e4a2d1d796b0f8dd'
 };
 
 const versionSchema = z.string().regex(/^\d+\.\d+\.\d+$/);
@@ -109,7 +114,8 @@ function validateManifest(manifest: Manifest, version: string) {
 		if (retiredKeys.includes(fileKey(file.path))) {
 			throw new Error('The Mados manifest contains a retired interface archive.');
 		}
-		if (!/^(?:Data\/(?:enUS\/)?[\w-]+\.MPQ|CenturionOptions\/(?:ModelProfiles|DisabledGraphics\/Data)\/[\w-]+\.MPQ|doublejump\/\d+\.djs)$/i.test(file.path)) {
+		if (!managedAddonFiles.has(fileKey(file.path)) &&
+			!/^(?:Data\/(?:enUS\/)?[\w-]+\.MPQ|CenturionOptions\/(?:ModelProfiles|DisabledGraphics\/Data)\/[\w-]+\.MPQ|doublejump\/\d+\.djs)$/i.test(file.path)) {
 			throw new Error('The Mados manifest contains an unsupported archive path.');
 		}
 	}
