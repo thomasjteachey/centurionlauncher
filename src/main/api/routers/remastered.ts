@@ -13,7 +13,7 @@ import {
 	REALMS
 } from '~common/constants';
 import { getMainWindow } from '~main/index';
-import { migrateMados, readInstallState, type ReleaseProgress } from '~main/modules/madosRelease';
+import { migrateMados, readInstallState, retireBattlefieldMinimapOverride, type ReleaseProgress } from '~main/modules/madosRelease';
 import { isGameRunning, trackGameProcess } from '~main/modules/updater';
 import Preferences from '~main/modules/preferences';
 import { hasMadosUpdate, installMadosUpdate, stageMadosUpdate } from '~main/modules/madosUpdate';
@@ -186,6 +186,7 @@ const launchTestClient = async (getDirectory: () => Promise<string>, packs?: str
 			env.WXL_VK_STATS = environment.WXL_VK_STATS;
 			env.WXL_VK_VALIDATION = environment.WXL_VK_VALIDATION;
 		} else if (!legacy) {
+			await retireBattlefieldMinimapOverride(dir);
 			delete env.WXL_VK_RECORD_SPLIT;
 			delete env.WXL_VK_MIP_BIAS;
 			env.WXL_VK_STATS = '0';
