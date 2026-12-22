@@ -29,6 +29,25 @@ const previousUiAddons = [
 ];
 const retiredInterfaceArchives = ['Data/patch-L.MPQ', 'CenturionOptions/DisabledGraphics/Data/patch-L.MPQ'];
 
+// Receipts from before this updater had no record of which file versions were installed.
+const publishedManifestHashes: Partial<Record<string, string>> = {
+	'1.2.1': 'f329ac890d6f386faa86184831ae82c7b04a98a118f4bf04dc8d959fe494ea09',
+	'1.2.2': 'a876f6a02b68b0440771f682be98d108312299082507de8a0348097035e54124',
+	'1.2.3': '5160e396d9d64855076ccc6664406f4b221fd5ebf2fb586a3a24985525b8818c',
+	'1.2.4': '73db09004524a794306b8091a643bd5f42213dedff51be7df3f28666110694c8',
+	'1.2.6': '83815c478ba7f1ab9472bb502829c44c19202dabb2cbc554576c226dfd7b27b1',
+	'1.2.7': '720fc3b692a36a01c8288ea5030767afa577cff843d57a68ee218a08362ffbcd',
+	'1.2.10': 'e12e31236dc221e078d810088bbed29a9b1377106090c8547791c41e848b2efd',
+	'1.2.11': 'f1aeace44cd067a65a7e9e124505c7f4e35cb70b2cbf9f1eab285a4d80e56c82',
+	'1.2.12': '8d11834403abd4d29d503d3689e62b3fa6670e7dcc5b553002f3e3230377fbae',
+	'1.2.14': '65ab3c511756aee1d20f549d7a0328f6b14b50e528d4ced5c49e7f3752dcc551',
+	'1.2.15': '24b95d857f16087c3b40c01021f5b9f584ff349eb3ba23809e5185875612a7b6',
+	'1.2.17': '6e2ba2a9a3d2ece08cb5bd1c018e06762dc81622698a246f1492d8ab6d2e2812',
+	'1.2.19': 'c3b611c932dc304d0c76893af5ce3bda2e5ac908c09398251cc072bdf59caa59',
+	'1.2.20': '3673a106e0370bca392594cedf65bdb7fb5a58e888565fb6f1668ad3aa3d38f8'
+};
+
+const versionSchema = z.string().regex(/^\d+\.\d+\.\d+$/);
 const fileSchema = z.object({
 	path: z.string().min(1),
 	size: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
@@ -36,14 +55,24 @@ const fileSchema = z.object({
 });
 const manifestSchema = z.object({
 	schema: z.literal(1),
-	release: z.string().regex(/^\d+\.\d+\.\d+$/),
+	release: versionSchema,
 	archives: z.array(fileSchema).min(1),
 	runtime: z.array(fileSchema).min(1),
 	bundle: fileSchema
 });
 type FileEntry = z.infer<typeof fileSchema>;
 type Manifest = z.infer<typeof manifestSchema>;
-type InstallState = { release: string; complete: boolean };
+const baselineSchema = z.object({ release: versionSchema, completedAtNs: z.string().regex(/^[1-9]\d{0,19}$/) });
+type InstallBaseline = z.infer<typeof baselineSchema>;
+type InstallState = {
+	release: string;
+	complete: boolean;
+	previous?: InstallBaseline;
+	migrated?: boolean;
+	nativeUiMigrated?: boolean;
+	verifiedFiles?: boolean;
+};
+type InstalledRelease = { completedAtNs: bigint; files: Map<string, FileEntry> };
 type LocalFile = { path: string; info?: BigIntStats };
 export type ReleaseProgress = { done: number; total: number; phase: string };
 
@@ -146,19 +175,44 @@ async function inspectFile(path: string): Promise<LocalFile> {
 }
 
 const fileIdentity = (info: BigIntStats) => `${info.dev}:${info.ino}:${info.size}:${info.mtimeNs}`;
-const verificationKey = (info: BigIntStats, spec: FileEntry) =>
-	`${spec.sha256}:${fileIdentity(info)}:${info.ctimeNs}`;
+const fileFingerprint = (info: BigIntStats) => `${fileIdentity(info)}:${info.ctimeNs}`;
+
+function parseVerificationCache(cache: unknown) {
+	const files = new Map<string, string>();
+	if (Array.isArray(cache)) {
+		for (const entry of cache) {
+			const record = typeof entry === 'string' ? /^([0-9a-f]{64}):(.+)$/.exec(entry) : undefined;
+			if (record) files.set(record[2], record[1]);
+		}
+	}
+	return files;
+}
 
 class VerifiedFiles {
-	private readonly checked = new Set<string>();
+	private readonly checked = new Map<string, string>();
 
-	constructor(private readonly cached: Set<string>) {}
+	constructor(private readonly cached: Map<string, string>, private readonly installed?: InstalledRelease) {}
+
+	matchInstalled(file: LocalFile, spec: FileEntry, onBytes?: (bytes: number) => void) {
+		const { info } = file;
+		const previous = this.installed?.files.get(spec.path);
+		// A completed receipt vouches for the previous manifest's files at their original paths.
+		if (this.installed && previous && info?.ino && info.size === BigInt(previous.size) &&
+			info.ctimeNs > 0n && info.ctimeNs <= this.installed.completedAtNs &&
+			info.mtimeNs <= this.installed.completedAtNs) {
+			const key = fileFingerprint(info);
+			if (!this.cached.has(key) && !this.checked.has(key)) this.checked.set(key, previous.sha256);
+		}
+		return this.match(file, spec, onBytes);
+	}
 
 	async match({ path, info }: LocalFile, spec: FileEntry, onBytes?: (bytes: number) => void) {
 		if (!info || Number(info.size) !== spec.size) return undefined;
-		const key = verificationKey(info, spec);
-		if (info.ino && (this.cached.has(key) || this.checked.has(key))) {
-			this.checked.add(key);
+		const key = fileFingerprint(info);
+		const known = info.ino ? this.checked.get(key) ?? this.cached.get(key) : undefined;
+		if (known) {
+			if (known !== spec.sha256) return undefined;
+			this.checked.set(key, known);
 			return info;
 		}
 
@@ -180,20 +234,20 @@ class VerifiedFiles {
 		}
 		if (hash.digest('hex') !== spec.sha256) return undefined;
 		const after = (await inspectFile(path)).info;
-		if (!after || verificationKey(after, spec) !== key) return undefined;
-		if (info.ino) this.checked.add(key);
+		if (!after || fileFingerprint(after) !== key) return undefined;
+		if (info.ino) this.checked.set(key, spec.sha256);
 		return info;
 	}
 
 	async rememberInstalled(path: string, spec: FileEntry, verified: BigIntStats) {
 		const { info } = await inspectFile(path);
 		// Renaming or linking a verified file can update its change time.
-		if (info?.ino && fileIdentity(info) === fileIdentity(verified)) this.checked.add(verificationKey(info, spec));
+		if (info?.ino && fileIdentity(info) === fileIdentity(verified)) this.checked.set(fileFingerprint(info), spec.sha256);
 	}
 
 	save(file: string, complete = false) {
-		const keys = complete ? this.checked : new Set([...this.cached, ...this.checked]);
-		return writeText(file, JSON.stringify([...keys]));
+		const files = complete ? this.checked : new Map([...this.cached, ...this.checked]);
+		return writeText(file, JSON.stringify(Array.from(files, ([key, sha]) => `${sha}:${key}`)));
 	}
 }
 
@@ -223,20 +277,32 @@ export async function readInstallState(root: string): Promise<InstallState | und
 	});
 }
 
-async function fetchManifest() {
-	if (!/^\d+\.\d+\.\d+$/.test(release.version) || !/^[0-9a-f]{64}$/.test(release.manifestSHA256)) {
+async function fetchManifest(pin = release, timeout = 30000) {
+	if (!versionSchema.safeParse(pin.version).success || !/^[0-9a-f]{64}$/.test(pin.manifestSHA256)) {
 		throw new Error('This launcher has no published Mados release configured.');
 	}
-	const url = new URL('manifest.json', feedRoot(release.version));
-	const response = await updateFetch(url.href, { redirect: 'error', size: 8 * 1024 * 1024, timeout: 30000 });
+	const url = new URL('manifest.json', feedRoot(pin.version));
+	const response = await updateFetch(url.href, { redirect: 'error', size: 8 * 1024 * 1024, timeout });
 	if (!response.ok) throw new Error(`The Mados update server returned ${response.status}.`);
 	const bytes = await response.buffer();
-	if (createHash('sha256').update(bytes).digest('hex') !== release.manifestSHA256) {
+	if (createHash('sha256').update(bytes).digest('hex') !== pin.manifestSHA256) {
 		throw new Error('The Mados update manifest did not match this launcher.');
 	}
 	const manifest = manifestSchema.parse(JSON.parse(bytes.toString('utf8')));
-	validateManifest(manifest, release.version);
+	if (manifest.release !== pin.version) throw new Error('The Mados manifest belongs to a different release.');
 	return manifest;
+}
+
+async function loadInstalledRelease(baseline: InstallBaseline | undefined): Promise<InstalledRelease | undefined> {
+	if (!baseline) return undefined;
+	const pin = publishedManifestHashes[baseline.release];
+	if (!pin) return undefined;
+	const manifest = await fetchManifest({ version: baseline.release, manifestSHA256: pin }, 5000).catch(() => undefined);
+	if (!manifest) return undefined;
+	return {
+		completedAtNs: BigInt(baseline.completedAtNs),
+		files: new Map([...manifest.archives, ...manifest.runtime].map(entry => [entry.path, entry]))
+	};
 }
 
 type Transfer = (entry: FileEntry, output: string, report: (bytes: number) => void) => Promise<void>;
@@ -296,7 +362,7 @@ async function transferArchives(paths: InstallPaths, manifest: Manifest, caches:
 	checkProgress();
 	for (const entry of manifest.archives) {
 		const file = await paths.inspect(entry.path);
-		if (await verified.match(file, entry, checkProgress)) {
+		if (await verified.matchInstalled(file, entry, checkProgress)) {
 			usedObjects.set(entry.sha256, file.path);
 		} else {
 			const alternate = archiveAlternates[entry.path];
@@ -372,7 +438,7 @@ async function installRuntime(paths: InstallPaths, manifest: Manifest, verified:
 		await Promise.all(batch.map(async spec => {
 			const file = await paths.inspect(spec.path, true);
 			if (file.info && isSharedAddon(spec)) return;
-			if (!(await verified.match(file, spec))) pending.add(spec.path);
+			if (!(await verified.matchInstalled(file, spec))) pending.add(spec.path);
 		}));
 		checkProgress(start + batch.length);
 	}
@@ -526,14 +592,24 @@ export async function installMadosManifest(root: string, manifest: Manifest,
 	validateManifest(manifest, manifest.release);
 	report({ done: 0, total: 0, phase: 'Preparing game update' });
 	const paths = new InstallPaths(await fs.realpath(root));
-	const caches = await legacyCaches(paths.root);
-	const receipt = await paths.file(stateName);
+	const receipt = await paths.inspect(stateName);
+	const state: InstallState | undefined = receipt.info ? await fs.readJson(receipt.path, { throws: false }) : undefined;
+	const migrated = state?.complete === true || state?.migrated === true;
+	if (!migrated) report({ done: 0, total: 0, phase: 'Preparing client migration' });
+	const caches = migrated ? [] : await legacyCaches(paths.root);
 	const cacheFile = await paths.file(verifiedName);
-	const cache = await fs.readJson(cacheFile, { throws: false }).catch(error => {
+	const cache = parseVerificationCache(await fs.readJson(cacheFile, { throws: false }).catch(error => {
 		if (error.code !== 'ENOENT') throw error;
 		return undefined;
-	});
-	const verified = new VerifiedFiles(new Set<string>(Array.isArray(cache) ? cache.filter(key => typeof key === 'string') : []));
+	}));
+	const parsedBaseline = baselineSchema.safeParse(state?.complete === true
+		? (state.verifiedFiles && cache.size ? undefined : { release: state.release, completedAtNs: receipt.info?.mtimeNs.toString() })
+		: state?.previous);
+	const baseline = parsedBaseline.success ? parsedBaseline.data : undefined;
+	const installed = await loadInstalledRelease(baseline);
+	const verified = new VerifiedFiles(cache, installed);
+	let nativeUiMigrated = state?.nativeUiMigrated === true ||
+		installed?.files.has('Data/patch-R.MPQ') === true;
 	const fetchVerified: VerifiedTransfer = async (entry, output, onBytes) => {
 		const verify = async () => {
 			const phase = entry.path === 'runtime.zip' ? 'Verifying game runtime bundle' : 'Verifying downloaded archive';
@@ -550,7 +626,9 @@ export async function installMadosManifest(root: string, manifest: Manifest,
 		return match;
 	};
 	const saveVerified = () => verified.save(cacheFile);
-	await writeText(receipt, JSON.stringify({ release: manifest.release, complete: false }));
+	await writeText(receipt.path, JSON.stringify({
+		release: manifest.release, complete: false, migrated, previous: baseline, nativeUiMigrated
+	}));
 	try {
 		await transferArchives(paths, manifest, caches, verified, report, fetchVerified, saveVerified);
 		await installRuntime(paths, manifest, verified, report, fetchVerified, saveVerified);
@@ -558,10 +636,11 @@ export async function installMadosManifest(root: string, manifest: Manifest,
 		await saveVerified().catch(() => {});
 		throw error;
 	}
-	report({ done: 0, total: 0, phase: 'Finalizing update' });
+	report({ done: 0, total: 0, phase: migrated ? 'Finalizing update' : 'Finishing client migration' });
 	await finishInstall(paths, manifest);
-	if (manifest.archives.some(entry => fileKey(entry.path) === nativeUiArchive)) {
+	if (!nativeUiMigrated && manifest.archives.some(entry => fileKey(entry.path) === nativeUiArchive)) {
 		await retireNativeUiAddons(paths);
+		nativeUiMigrated = true;
 	}
 	const stage = dirname(await paths.file(`${scratchName}/runtime.zip`, true));
 	if (await fs.pathExists(stage)) {
@@ -569,5 +648,7 @@ export async function installMadosManifest(root: string, manifest: Manifest,
 		await fs.remove(stage);
 	}
 	await verified.save(cacheFile, true);
-	await writeText(receipt, JSON.stringify({ release: manifest.release, complete: true }));
+	await writeText(receipt.path, JSON.stringify({
+		release: manifest.release, complete: true, verifiedFiles: true, nativeUiMigrated
+	}));
 }
