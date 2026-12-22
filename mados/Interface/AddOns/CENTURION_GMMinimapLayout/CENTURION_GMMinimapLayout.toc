@@ -1,0 +1,6 @@
+## Interface: 30300
+## Title: Centurion GM Minimap Layout
+## Notes: Keeps the GM Panel button clear of the battleground queue button.
+## DefaultState: Enabled
+
+MinimapLayout.lua

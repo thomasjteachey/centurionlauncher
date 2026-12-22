@@ -14,6 +14,8 @@ RUNTIME_DIRS = ('Cameras', 'CataWater', 'DLSS', 'forever_data', 'FSR', 'LICENSES
                 'Vulkan/seyris', 'Vulkan/shaders')
 RUNTIME_FILES = ('WowClient64.exe', 'XvidDecoder.dll', 'Vulkan/Vulkan.cfg')
 ARCHIVE_DIRS = ('Data', 'CenturionOptions/ModelProfiles')
+MANAGED_ADDON = 'Interface/AddOns/CENTURION_GMMinimapLayout'
+MANAGED_ADDON_FILES = ('MinimapLayout.lua', 'CENTURION_GMMinimapLayout.toc')
 ALT_WORLD = 'CenturionOptions/DisabledGraphics/Data/patch-Y.MPQ'
 # Mados mounts the model profile in the patch-Z slot, parks Alt World,
 # and no longer ships the HD Interface archive.
@@ -93,6 +95,14 @@ def main():
                 os.link(file, destination)
             except OSError:
                 shutil.copyfile(file, destination)
+        archives.append(entry)
+    # Send the add-on as individual assets so updates can reuse the runtime bundle.
+    repo_assets = Path(__file__).resolve().parents[1] / 'mados'
+    for basename in MANAGED_ADDON_FILES:
+        name = f'{MANAGED_ADDON}/{basename}'
+        source = repo_assets / name
+        entry = record(name, source)
+        shutil.copyfile(source, objects / (entry['sha256'] + '.bin'))
         archives.append(entry)
     print(f'Prepared {len(archives)} individually reusable files', flush=True)
 
