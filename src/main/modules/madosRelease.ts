@@ -348,16 +348,24 @@ const retired = [
 	'Data/enUS/patch-enUS-X.MPQ'
 ];
 
-async function retireNativeUiAddons(paths: InstallPaths) {
+export async function retireBattlefieldMinimapOverride(root: string) {
 	// Native flag tracking hooks the stock minimap. Older installs may have a
 	// loose Lua override that prevents the Blizzard addon from loading.
 	const minimap = 'Blizzard_BattlefieldMinimap';
-	const override = await paths.file(`Interface/AddOns/${minimap}/${minimap}.lua`, true);
-	if (await fs.pathExists(override)) {
-		const backup = await paths.file(`.launcher/retired-ui/${minimap}-${randomUUID()}.lua`);
+	const name = `Interface/AddOns/${minimap}/${minimap}.lua`;
+	if (!(await fs.pathExists(join(root, name)))) return;
+	const paths = new InstallPaths(root);
+	const override = await paths.file(name, true);
+	const backup = await paths.file(`.launcher/retired-ui/${minimap}-${randomUUID()}.lua`);
+	try {
 		await fs.rename(override, backup);
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
 	}
+}
 
+async function retireNativeUiAddons(paths: InstallPaths) {
+	await retireBattlefieldMinimapOverride(paths.root);
 	const installed = [];
 	for (const name of previousUiAddons) {
 		const toc = await paths.file(`Interface/AddOns/${name}/${name}.toc`, true);
