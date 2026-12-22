@@ -5,7 +5,7 @@ directories:
   output: dist-mados-release
 extraMetadata:
   main: out-mados-release/main/index.js
-  version: 1.2.11
+  version: 1.2.12
 files:
   - out-mados-release/**/*
 extraResources:
