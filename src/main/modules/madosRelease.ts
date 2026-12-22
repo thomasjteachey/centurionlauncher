@@ -298,26 +298,30 @@ async function installRuntime(paths: InstallPaths, manifest: Manifest,
 	await transfer(manifest.bundle, bundle, bytes => {
 		report({ done: bytes, total: manifest.bundle.size, phase: 'Downloading renderer and dependencies' });
 	});
+	report({ done: 0, total: 0, phase: 'Verifying renderer and dependencies' });
 	if (!(await matches(bundle, manifest.bundle))) throw new Error('Failed to verify the Mados runtime bundle.');
 
 	const expected = new Map(manifest.runtime.map(entry => [entry.path, entry]));
 	const zip = await yauzl.open(bundle);
 	const staged = await paths.file(`${scratchName}/runtime-file.pending`);
+	const total = expected.size;
+	const phase = 'Installing renderer and dependencies';
 	try {
-		report({ done: 0, total: 0, phase: 'Installing renderer and dependencies' });
+		report({ done: 0, total, phase });
 		for await (const file of zip) {
 			const spec = expected.get(file.filename);
 			if (!spec || file.uncompressedSize !== spec.size) throw new Error('Unexpected file in the Mados runtime bundle.');
-			expected.delete(file.filename);
 			const target = await paths.file(spec.path);
-			if (await matches(target, spec)) continue;
 			// These shared addons are only shipped as defaults. Existing player copies take precedence.
-			if (/^Interface\/AddOns\/(CENTURION_Balin|CENTURION_BotStats|CENTURION_GMOnline)\//i.test(spec.path) &&
-				await fs.pathExists(target)) continue;
-			await safeUnlink(staged);
-			await pipeline(await zip.openReadStream(file), createWriteStream(staged, { flags: 'wx' }));
-			if (!(await matches(staged, spec))) throw new Error(`Failed to verify ${spec.path}.`);
-			await fs.rename(staged, target);
+			const sharedAddon = /^Interface\/AddOns\/(CENTURION_Balin|CENTURION_BotStats|CENTURION_GMOnline)\//i.test(spec.path);
+			if (!(await matches(target, spec)) && !(sharedAddon && await fs.pathExists(target))) {
+				await safeUnlink(staged);
+				await pipeline(await zip.openReadStream(file), createWriteStream(staged, { flags: 'wx' }));
+				if (!(await matches(staged, spec))) throw new Error(`Failed to verify ${spec.path}.`);
+				await fs.rename(staged, target);
+			}
+			expected.delete(file.filename);
+			report({ done: total - expected.size, total, phase });
 		}
 		if (expected.size !== 0) throw new Error('The runtime bundle is missing a Mados file.');
 	} finally {
@@ -400,12 +404,14 @@ export async function migrateMados(root: string, report: (value: ReleaseProgress
 export async function installMadosManifest(root: string, manifest: Manifest,
 	report: (value: ReleaseProgress) => void, transfer: Transfer) {
 	validateManifest(manifest, manifest.release);
+	report({ done: 0, total: 0, phase: 'Checking game archives' });
 	const paths = new InstallPaths(await fs.realpath(root));
 	const caches = await legacyCaches(paths.root);
 	const receipt = await paths.file(stateName);
 	await writeText(receipt, JSON.stringify({ release: manifest.release, complete: false }));
 	await transferArchives(paths, manifest, caches, report, transfer);
 	await installRuntime(paths, manifest, report, transfer);
+	report({ done: 0, total: 0, phase: 'Finalizing update' });
 	await finishInstall(paths, manifest);
 	if (manifest.archives.some(entry => fileKey(entry.path) === nativeUiArchive)) {
 		await retireNativeUiAddons(paths);

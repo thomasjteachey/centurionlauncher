@@ -37,10 +37,10 @@ const MadosTest = ({ clientDir }: { clientDir?: string }) => {
 	const busy = launch.isLoading || update.isLoading || launcherInstall.isLoading;
 	const ready = status.data === 'play' || status.data === 'legacy' || available;
 	const error = launcherInstall.error?.message ?? update.error?.message ?? launch.error?.message ?? status.error?.message;
-	const progressLabel = update.isLoading && progress.data
-		? progress.data.phase + (progress.data.total
-			? ` (${Math.floor(progress.data.done / progress.data.total * 100)}%)`
-			: '')
+	const showProgress = isMadosRelease && update.isLoading;
+	const progressLabel = showProgress ? progress.data?.phase ?? 'Preparing update' : undefined;
+	const progressPercent = showProgress && progress.data?.total
+		? Math.floor(progress.data.done / progress.data.total * 100)
 		: undefined;
 	const message = error ?? progressLabel ?? (
 		status.data === 'missing' ? 'Choose the client folder in Settings.' :
@@ -50,7 +50,14 @@ const MadosTest = ({ clientDir }: { clientDir?: string }) => {
 
 	return (
 		<main className="flex grow flex-col justify-end gap-3 pb-2">
-			<p role="status" className={error ? 'text-secondary' : 'text-textDark'}>{message}</p>
+			<p role="status" className={error ? 'text-secondary' : 'text-textDark'}>
+				{message}
+				{!error && progressPercent !== undefined && <span aria-hidden="true"> ({progressPercent}%)</span>}
+			</p>
+			{showProgress && (
+				<progress aria-label={progressLabel} className="block h-1.5 w-full accent-primary"
+					max={100} value={progressPercent} />
+			)}
 			<button type="button" disabled={(!ready && !launcherUpdate) || busy}
 				onClick={() => {
 				if (launcherReady) {
