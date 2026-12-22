@@ -684,8 +684,17 @@ async function finishInstall(paths: InstallPaths, manifest: Manifest, migrated: 
 			if (error.code !== 'ENOENT') throw error;
 			return '';
 		});
-		const next = text.replace(/^\s*SET\s+gxApi\s+[^\r\n]*(?:\r?\n|$)/gim, '').trimEnd();
-		await writeText(config, (next ? next + '\r\n' : '') + 'SET gxApi "vulkan"\r\n');
+		// A missing marker can also mean a repair. Restore Vulkan in that case,
+		// but leave the player's VSync preference (including an absent key) alone.
+		const eol = text && !text.includes('\r\n') ? '\n' : '\r\n';
+		const lines = text.split(/\r?\n/).filter(line => {
+			const key = /^\s*SET\s+(\S+)/i.exec(line)?.[1].toLowerCase();
+			return key !== 'gxapi' && (migrated || key !== 'gxvsync');
+		});
+		if (lines[lines.length - 1] === '') lines.pop();
+		lines.push('SET gxApi "vulkan"');
+		if (!migrated) lines.push('SET gxVSync "0"');
+		await writeText(config, lines.join(eol) + eol);
 		await writeText(marker, 'Centurion in-game graphics packs\n');
 	}
 }

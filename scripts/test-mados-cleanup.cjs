@@ -26,16 +26,20 @@ function entry(name) {
     return {path: name, size: Buffer.byteLength(name), sha256: createHash('sha256').update(name).digest('hex')};
 }
 
-async function checkPackDefaults(fixture, install) {
+async function checkGraphicsDefaults(fixture, install) {
     const core = 'hd-textures,hd-creatures,hd-spells,hd-players';
     const six = core + ',forever-skyboxes,forever-weather';
     const active = 'CenturionOptions/ActiveTestPacks.txt';
     const marker = 'CenturionOptions/LiveGraphics.enabled';
+    const config = 'WTF/Config.wtf';
+    const unrelated = 'SET hdAO "1"\nSET gxVSyncExtra "keep"\nSET Sound_MasterVolume "0.4"\n';
+    const legacyConfig = '  set GXVSYNC "1"\nSET gxAPI "d3d9"\n' + unrelated + '\tSeT\tgxVSync\t"1"';
+    const customConfig = 'SET gxApi "vulkan"\r\nSET gxVSync "1"\r\n';
     const weather = 'Data/patch-J.MPQ';
     const skyboxes = 'CenturionOptions/DisabledGraphics/Data/patch-K.MPQ';
     const cases = [
         {name: 'fresh', expected: six},
-        {name: 'legacy empty', legacy: [], expected: six},
+        {name: 'legacy empty', legacy: [], config: legacyConfig, expected: six},
         {name: 'legacy custom', legacy: ['hd-creatures', 'hd-spells'], expected: six},
         {name: 'legacy battlegrounds', legacy: ['world-terrain', 'hd-bgs'],
             expected: 'hd-textures,hd-creatures,hd-spells,hd-bgs,hd-players,forever-skyboxes,forever-weather'},
@@ -48,8 +52,9 @@ async function checkPackDefaults(fixture, install) {
         {name: 'existing opt out', saved: 'none', legacy: ['hd-bgs'], expected: 'none'},
         {name: 'existing custom', saved: 'hd-spells,forever-skyboxes', expected: 'hd-spells,forever-skyboxes'},
         {name: 'existing Alt World', saved: 'world-terrain,forever-weather', expected: 'world-terrain,forever-weather'},
-        {name: 'existing marker', configured: true, legacy: [], expected: 'none'},
-        {name: 'existing receipt', migrated: true, expected: 'none'}
+        {name: 'existing marker', configured: true, legacy: [], config: customConfig, expected: 'none'},
+        {name: 'existing receipt', migrated: true, config: unrelated + 'SET GXVSYNC "1"\n', expected: 'none'},
+        {name: 'repair missing marker', migrated: true, force: true, config: unrelated, expected: 'none'}
     ];
     for (const c of cases) {
         const root = path.join(fixture, c.name);
@@ -59,28 +64,39 @@ async function checkPackDefaults(fixture, install) {
             await fs.writeFile(target, content);
         }
         const files = [...archives, ...(c.optional ?? [weather, skyboxes])];
-        const manifest = {schema: 1, release: '1.2.35', archives: files.map(entry),
+        const manifest = {schema: 1, release: '1.2.36', archives: files.map(entry),
             runtime: runtime.map(entry), bundle: entry('runtime.zip')};
         for (const file of [...files, ...runtime]) await write(file);
         if (c.legacy) await write('.launcher/settings.json', JSON.stringify({optionalPatches: c.legacy}));
         if (c.saved) await write(active, c.saved + '\n');
+        if (c.config) await write(config, c.config);
         if (c.configured) await write(marker);
-        if (c.migrated) await write('.launcher/mados-install.json', JSON.stringify({release: '1.2.34', complete: true}));
+        if (c.migrated) await write('.launcher/mados-install.json', JSON.stringify({release: '1.2.35', complete: true}));
         const update = force => install(root, manifest, () => {}, () => assert.fail('unexpected transfer'), force);
         const read = () => fs.readFile(path.join(root, active), 'utf8');
-        await update(false);
+        const readConfig = () => fs.readFile(path.join(root, config), 'utf8');
+        await update(!!c.force);
         assert.equal(await read(), c.expected + '\n', c.name);
+        if (c.configured) assert.equal(await readConfig(), c.config, c.name);
+        if (c.migrated) assert.equal(await readConfig(), c.config + 'SET gxApi "vulkan"\n', c.name);
+        if (c.config === legacyConfig) {
+            assert.equal(await readConfig(), unrelated + 'SET gxApi "vulkan"\nSET gxVSync "0"\n', c.name);
+        }
         if (c.name === 'fresh') {
+            assert.equal(await readConfig(), 'SET gxApi "vulkan"\r\nSET gxVSync "0"\r\n');
+            await write(config, customConfig);
             await write(active, 'none\n');
-            manifest.release = '1.2.36';
+            manifest.release = '1.2.37';
             await update(false);
             assert.equal(await read(), 'none\n', 'upgrade preserves opt out');
+            assert.equal(await readConfig(), customConfig, 'upgrade preserves VSync');
             await write(active, 'hd-players,forever-weather\n');
             await update(true);
             assert.equal(await read(), 'hd-players,forever-weather\n', 'Force Update preserves choices');
+            assert.equal(await readConfig(), customConfig, 'Force Update preserves VSync');
         }
     }
-    console.log('Verified first-install graphics packs, legacy selections, optional archives and saved choices on update.');
+    console.log('Verified initial VSync and graphics packs, legacy migration, optional archives and saved choices on update and repair.');
 }
 
 async function run() {
@@ -108,7 +124,7 @@ async function run() {
             runtime: runtime.map(entry), bundle: entry('runtime.zip')};
         for (const name of [...archives, ...runtime, ...keep, ...old, ...stale]) await write(name);
         await write('.launcher/mados-install.json', JSON.stringify({release: '1.2.26', complete: true, nativeUiMigrated: true}));
-        await checkPackDefaults(fixture, installMadosManifest);
+        await checkGraphicsDefaults(fixture, installMadosManifest);
         const patch = 'Data/enUS/patch-enUS-A.MPQ';
         await write(patch, 'X'.repeat(patch.length));
         const repaired = [];
