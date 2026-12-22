@@ -293,35 +293,46 @@ async function firstMatch(candidates: string[], entry: FileEntry) {
 
 async function installRuntime(paths: InstallPaths, manifest: Manifest,
 	report: (value: ReleaseProgress) => void, transfer: Transfer) {
+	report({ done: 0, total: 0, phase: 'Checking installed game runtime' });
+	const pending = new Set<string>();
+	for (const spec of manifest.runtime) {
+		const target = await paths.file(spec.path, true);
+		// These shared addons are only shipped as defaults. Existing player copies take precedence.
+		const sharedAddon = /^Interface\/AddOns\/(CENTURION_Balin|CENTURION_BotStats|CENTURION_GMOnline)\//i.test(spec.path);
+		if (sharedAddon && await fs.pathExists(target)) continue;
+		if (!(await matches(target, spec))) pending.add(spec.path);
+	}
+	if (!pending.size) return;
+
 	const bundle = await paths.file(`${scratchName}/runtime.zip`);
 	await paths.file(`${scratchName}/runtime.zip.partial`, true);
 	await transfer(manifest.bundle, bundle, bytes => {
-		report({ done: bytes, total: manifest.bundle.size, phase: 'Downloading renderer and dependencies' });
+		report({ done: bytes, total: manifest.bundle.size, phase: 'Downloading game runtime bundle' });
 	});
-	report({ done: 0, total: 0, phase: 'Verifying renderer and dependencies' });
+	report({ done: 0, total: 0, phase: 'Verifying game runtime bundle' });
 	if (!(await matches(bundle, manifest.bundle))) throw new Error('Failed to verify the Mados runtime bundle.');
 
 	const expected = new Map(manifest.runtime.map(entry => [entry.path, entry]));
-	const zip = await yauzl.open(bundle);
 	const staged = await paths.file(`${scratchName}/runtime-file.pending`);
-	const total = expected.size;
-	const phase = 'Installing renderer and dependencies';
+	const zip = await yauzl.open(bundle);
+	const total = pending.size;
+	const phase = 'Installing game runtime files';
+	let done = 0;
 	try {
 		report({ done: 0, total, phase });
 		for await (const file of zip) {
 			const spec = expected.get(file.filename);
 			if (!spec || file.uncompressedSize !== spec.size) throw new Error('Unexpected file in the Mados runtime bundle.');
-			const target = await paths.file(spec.path);
-			// These shared addons are only shipped as defaults. Existing player copies take precedence.
-			const sharedAddon = /^Interface\/AddOns\/(CENTURION_Balin|CENTURION_BotStats|CENTURION_GMOnline)\//i.test(spec.path);
-			if (!(await matches(target, spec)) && !(sharedAddon && await fs.pathExists(target))) {
+			if (pending.has(spec.path)) {
+				const target = await paths.file(spec.path);
 				await safeUnlink(staged);
 				await pipeline(await zip.openReadStream(file), createWriteStream(staged, { flags: 'wx' }));
 				if (!(await matches(staged, spec))) throw new Error(`Failed to verify ${spec.path}.`);
 				await fs.rename(staged, target);
+				done += 1;
+				report({ done, total, phase });
 			}
 			expected.delete(file.filename);
-			report({ done: total - expected.size, total, phase });
 		}
 		if (expected.size !== 0) throw new Error('The runtime bundle is missing a Mados file.');
 	} finally {

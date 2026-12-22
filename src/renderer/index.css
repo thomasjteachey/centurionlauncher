@@ -104,8 +104,26 @@ dialog {
 		}
 
 		&-unknown {
-			@apply animate-progress bg-textDark opacity-20;
-			background-size: 1rem 100%;
+			@apply bg-border;
 		}
+	}
+
+	.update-progress {
+		@apply block h-1.5 w-full appearance-none overflow-hidden rounded bg-border;
+
+		&::-webkit-progress-bar {
+			background-color: transparent;
+		}
+
+		&::-webkit-progress-value {
+			@apply bg-primary;
+		}
+	}
+
+	.loading-unknown,
+	.update-progress:indeterminate {
+		@apply motion-safe:animate-progress;
+		background-image: linear-gradient(90deg, theme('colors.primary') 50%, transparent 50%);
+		background-size: 1rem 100%;
 	}
 }

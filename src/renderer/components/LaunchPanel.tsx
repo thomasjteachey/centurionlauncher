@@ -78,10 +78,10 @@ const LaunchPanel = () => {
 			)
 		},
 		updateAvailable: {
-			button: <Button onClick={() => update.mutateAsync()}>Update</Button>,
+			button: <Button onClick={() => update.mutateAsync()}>Update Game</Button>,
 			helperText: (
 				<div className="-mb-2">
-					<p>Update available!</p>
+					<p>Game update available!</p>
 					<p className="text-xs text-textDark">
 						With total download size{' '}
 						<span className="text-xs text-text">{status.message}</span>
@@ -89,7 +89,7 @@ const LaunchPanel = () => {
 				</div>
 			)
 		},
-		updating: { button: <Button disabled>Updating</Button> },
+		updating: { button: <Button disabled>Updating Game</Button> },
 		upToDate: {
 			button: (
 				<Button
@@ -133,7 +133,7 @@ const LaunchPanel = () => {
 	let progress = status.progress;
 
 	if (launcherUpdate.state === 'downloading') {
-		button = <Button disabled>Updating launcher</Button>;
+		button = <Button disabled>Updating Launcher</Button>;
 		helperText = <p className="-mb-2 text-xs">{launcherUpdate.message}</p>;
 		progress = launcherUpdate.progress ?? -1;
 	} else if (launcherUpdate.state === 'ready') {
@@ -143,18 +143,20 @@ const LaunchPanel = () => {
 				disabled={restartLauncher.isLoading}
 				onClick={() => restartLauncher.mutateAsync()}
 			>
-				Restart to update
+				Update Launcher
 			</Button>
 		);
 		helperText = (
 			<div className="-mb-2">
 				<p>Launcher {launcherUpdate.version} is ready.</p>
-				<p className="text-xs text-textDark">Restart to install the update.</p>
+				<p className="text-xs text-textDark">
+					The launcher will restart to install the update.
+				</p>
 			</div>
 		);
 		progress = 1;
 	} else if (launcherUpdate.state === 'installing') {
-		button = <Button disabled>Restarting</Button>;
+		button = <Button disabled>Updating Launcher</Button>;
 		helperText = <p className="-mb-2 text-xs">{launcherUpdate.message}</p>;
 		progress = -1;
 	} else if (launcherUpdate.state === 'manualUpdate') {
@@ -170,7 +172,7 @@ const LaunchPanel = () => {
 							className="cursor-pointer border-0 text-primary underline"
 							onClick={() => openLink.mutate(downloadUrl)}
 						>
-							Download the update ZIP
+							Download launcher update ZIP
 						</button>
 					)}
 				</p>

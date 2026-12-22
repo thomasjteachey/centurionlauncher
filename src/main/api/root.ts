@@ -33,6 +33,7 @@ const getLocalTestPreferences = () => ({
 });
 
 const localGeneralRoutes = {
+	version: generalRouter.version,
 	dragWindow: generalRouter.dragWindow,
 	minimize: generalRouter.minimize,
 	quit: generalRouter.quit,

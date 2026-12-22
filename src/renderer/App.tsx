@@ -11,7 +11,7 @@ import { isLocalTestLauncher as remasteredTest, isMadosLauncher } from '~common/
 
 const App = () => {
 	const { data: preferences, isLoading } = api.preferences.get.useQuery();
-	const version = api.general.version.useQuery(undefined, { enabled: !remasteredTest });
+	const { data: version } = api.general.version.useQuery();
 
 	return (
 		<div className={`relative flex grow flex-col gap-3 overflow-hidden border border-textDark/10 bg-dark ${isMadosLauncher ? 'px-8 pb-7 pt-12' : 'bg-cover bg-top bg-no-repeat p-[44px]'}`}>
@@ -46,9 +46,9 @@ const App = () => {
 				</>
 			)}
 
-			{!remasteredTest && !version.isLoading && (
+			{version && (
 				<p className="absolute bottom-2 right-2 text-xs text-textDark">
-					v{version.data}
+					Launcher v{version}
 				</p>
 			)}
 		</div>

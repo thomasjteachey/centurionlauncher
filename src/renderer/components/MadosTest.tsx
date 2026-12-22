@@ -34,11 +34,12 @@ const MadosTest = ({ clientDir }: { clientDir?: string }) => {
 	const openLink = api.general.openLink.useMutation();
 	const launcherUpdate = launcherReady || !!manualUrl;
 	const available = launcherUpdate || status.data === 'update';
+	const updateLabel = launcherUpdate ? 'Update Launcher' : 'Update Game';
 	const busy = launch.isLoading || update.isLoading || launcherInstall.isLoading;
 	const ready = status.data === 'play' || status.data === 'legacy' || available;
 	const error = launcherInstall.error?.message ?? update.error?.message ?? launch.error?.message ?? status.error?.message;
 	const showProgress = isMadosRelease && update.isLoading;
-	const progressLabel = showProgress ? progress.data?.phase ?? 'Preparing update' : undefined;
+	const progressLabel = showProgress ? progress.data?.phase ?? 'Preparing game update' : undefined;
 	const progressPercent = showProgress && progress.data?.total
 		? Math.floor(progress.data.done / progress.data.total * 100)
 		: undefined;
@@ -55,7 +56,7 @@ const MadosTest = ({ clientDir }: { clientDir?: string }) => {
 				{!error && progressPercent !== undefined && <span aria-hidden="true"> ({progressPercent}%)</span>}
 			</p>
 			{showProgress && (
-				<progress aria-label={progressLabel} className="block h-1.5 w-full accent-primary"
+				<progress aria-label={progressLabel} className="update-progress"
 					max={100} value={progressPercent} />
 			)}
 			<button type="button" disabled={(!ready && !launcherUpdate) || busy}
@@ -74,7 +75,10 @@ const MadosTest = ({ clientDir }: { clientDir?: string }) => {
 				}}
 				className="flex w-full items-center justify-center gap-2 rounded-md bg-primary px-6 py-3 text-lg font-semibold text-dark hover:brightness-110 focus-visible:ring-2 focus-visible:ring-text disabled:opacity-50">
 				{available ? <ArrowDownToLine aria-hidden="true" size={19} /> : <Play aria-hidden="true" size={19} />}
-				{update.isLoading ? 'Updating…' : launch.isLoading ? 'Starting…' : available ? 'Update' : 'Play'}
+				{launcherInstall.isLoading ? 'Updating Launcher…' :
+					update.isLoading ? 'Updating Game…' :
+					launch.isLoading ? 'Starting…' :
+					available ? updateLabel : 'Play'}
 			</button>
 		</main>
 	);
