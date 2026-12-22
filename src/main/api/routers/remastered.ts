@@ -14,7 +14,7 @@ import {
 	REALMS
 } from '~common/constants';
 import { getMainWindow } from '~main/index';
-import { migrateMados, readInstallState, retireBattlefieldMinimapOverride, type ReleaseProgress } from '~main/modules/madosRelease';
+import { migrateMados, readInstallState, retireLegacyClientFiles, retireNativeUiAddons, retireLooseUi, retireBattlefieldMinimapOverride, type ReleaseProgress } from '~main/modules/madosRelease';
 import { isGameRunning, trackGameProcess } from '~main/modules/updater';
 import Preferences from '~main/modules/preferences';
 import { hasMadosUpdate, installMadosUpdate, stageMadosUpdate } from '~main/modules/madosUpdate';
@@ -187,6 +187,9 @@ const launchTestClient = async (getDirectory: () => Promise<string>, packs?: str
 			env.WXL_VK_STATS = environment.WXL_VK_STATS;
 			env.WXL_VK_VALIDATION = environment.WXL_VK_VALIDATION;
 		} else if (!legacy) {
+			await retireLegacyClientFiles(dir);
+			await retireNativeUiAddons(dir);
+			await retireLooseUi(dir);
 			await retireBattlefieldMinimapOverride(dir);
 			delete env.WXL_VK_RECORD_SPLIT;
 			delete env.WXL_VK_MIP_BIAS;
@@ -299,12 +302,13 @@ export const madosRouter = createTRPCRouter({
 			if (isMadosRelease) throw new Error('Use the hosted Mados update.');
 			return stageMadosUpdate(dir, input);
 		})),
-	update: publicProcedure.input(z.void()).mutation(() => changeMadosVersion(async dir => {
+	update: publicProcedure.input(z.object({ force: z.boolean() }).optional()).mutation(({ input }) => changeMadosVersion(async dir => {
 		if (!isMadosRelease) return installMadosUpdate(dir);
-		if (await getReleaseStatus(dir) !== 'update') return;
+		const status = await getReleaseStatus(dir);
+		if (status !== 'update' && !(input?.force && status === 'play')) return;
 		if (await isGameRunning()) throw new Error('Close World of Warcraft before starting the update.');
 		try {
-			await migrateMados(dir, progress => { installation = progress; });
+			await migrateMados(dir, progress => { installation = progress; }, input?.force);
 		} finally {
 			installation = undefined;
 		}
