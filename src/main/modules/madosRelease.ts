@@ -22,6 +22,8 @@ const stateName = '.launcher/mados-install.json';
 const verifiedName = '.launcher/mados-verified.json';
 const markerName = 'CenturionOptions/LiveGraphics.enabled';
 const packName = 'CenturionOptions/ActiveTestPacks.txt';
+const skyboxArchive = 'centurionoptions/disabledgraphics/data/patch-k.mpq';
+const skyboxPack = 'forever-skyboxes';
 const nativeUiArchive = 'data/patch-r.mpq';
 const previousUiAddons = [
 	'CENTURION_Balin', 'CENTURION_BotStats', 'CENTURION_ForeverPane', 'CENTURION_GMOnline',
@@ -44,7 +46,10 @@ const publishedManifestHashes: Partial<Record<string, string>> = {
 	'1.2.15': '24b95d857f16087c3b40c01021f5b9f584ff349eb3ba23809e5185875612a7b6',
 	'1.2.17': '6e2ba2a9a3d2ece08cb5bd1c018e06762dc81622698a246f1492d8ab6d2e2812',
 	'1.2.19': 'c3b611c932dc304d0c76893af5ce3bda2e5ac908c09398251cc072bdf59caa59',
-	'1.2.20': '3673a106e0370bca392594cedf65bdb7fb5a58e888565fb6f1668ad3aa3d38f8'
+	'1.2.20': '3673a106e0370bca392594cedf65bdb7fb5a58e888565fb6f1668ad3aa3d38f8',
+	'1.2.22': 'c9c7f37035c114c7ac983d948173feb510afe6c4a2a745881edf1adade690911',
+	'1.2.23': 'a7058dabfa27c53a01041701c242fb5c89febce25ef885ecde2adcef7449a189',
+	'1.2.24': '2ad2e62175ebfb668e88212ed2f074257117e049bb0dd031e7a53f2955d215d2'
 };
 
 const versionSchema = z.string().regex(/^\d+\.\d+\.\d+$/);
@@ -565,7 +570,10 @@ async function finishInstall(paths: InstallPaths, manifest: Manifest) {
 		: Array.isArray(previous?.optionalPatches)
 			? previous.optionalPatches.filter((pack: unknown) => typeof pack === 'string')
 			: [];
-	const selection = activeRemasteredPacks(packs);
+	const hasSkyboxes = manifest.archives.some(entry => fileKey(entry.path) === skyboxArchive || fileKey(entry.path) === 'data/patch-k.mpq');
+	const useSkyboxes = hasSkyboxes && packs.lastIndexOf(skyboxPack) > packs.lastIndexOf('world-terrain');
+	const selection = activeRemasteredPacks(useSkyboxes ? packs.filter(pack => pack !== 'world-terrain') : packs);
+	if (useSkyboxes) selection.push(skyboxPack);
 	if (packs.includes('forever-weather') && manifest.archives.some(entry => fileKey(entry.path) === 'data/patch-j.mpq')) {
 		selection.push('forever-weather');
 	}
