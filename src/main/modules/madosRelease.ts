@@ -29,10 +29,6 @@ const managedAddonFiles = new Set([
 	'interface/addons/centurion_gmminimaplayout/minimaplayout.lua',
 	'interface/addons/centurion_gmminimaplayout/centurion_gmminimaplayout.toc'
 ]);
-const previousUiAddons = [
-	'CENTURION_Balin', 'CENTURION_BotStats', 'CENTURION_ForeverPane', 'CENTURION_GMOnline',
-	'CENTURION_Nameplates', 'CENTURION_RemasteredUI', 'WaystoneHD'
-];
 const retiredInterfaceArchives = ['Data/patch-L.MPQ', 'CenturionOptions/DisabledGraphics/Data/patch-L.MPQ'];
 
 // Receipts from before this updater had no record of which file versions were installed.
@@ -57,7 +53,8 @@ const publishedManifestHashes: Partial<Record<string, string>> = {
 	'1.2.25': '260ec8188f2ff60ee5418ae5a74a27afd9c928d4ad2fee62e4a2d1d796b0f8dd',
 	'1.2.26': 'e05d2213da0af7e5fa48993a07b207cb214662fcc7f03c62ceab4bbb2265fbfc',
 	'1.2.27': '33aa2b058d734de30cb1df2fd01e20a6c996651621b87fece9aed2dfe9434667',
-	'1.2.28': 'd12a87c91eae82a713cbe627325cee965c124082a123f621a30c7b793e7b18b4'
+	'1.2.28': 'd12a87c91eae82a713cbe627325cee965c124082a123f621a30c7b793e7b18b4',
+	'1.2.29': '27c433c0c69903fc40024b9c85e4c3269591926d0edad758a518478daaefd4b8'
 };
 
 const versionSchema = z.string().regex(/^\d+\.\d+\.\d+$/);
@@ -529,13 +526,24 @@ export async function retireBattlefieldMinimapOverride(root: string) {
 	}
 }
 
-async function retireNativeUiAddons(paths: InstallPaths) {
-	await retireBattlefieldMinimapOverride(paths.root);
+export async function retireNativeUiAddons(root: string) {
+	const paths = new InstallPaths(await fs.realpath(root));
 	const installed: { name: string; directory: string }[] = [];
-	for (const name of previousUiAddons) {
-		const toc = await paths.file(`Interface/AddOns/${name}/${name}.toc`, true);
-		const directory = dirname(toc);
-		if (await fs.pathExists(directory)) installed.push({ name, directory });
+	const addons = join(paths.root, 'Interface', 'AddOns');
+	if (!(await fs.pathExists(addons))) return;
+	if (!samePath(await fs.realpath(addons), addons)) throw new Error('The add-on folder is linked.');
+	for (const entry of await fs.readdir(addons, { withFileTypes: true })) {
+		if (!entry.isDirectory()) continue;
+		const name = entry.name;
+		const toc = `Interface/AddOns/${name}/${name}.toc`;
+		if (managedAddonFiles.has(fileKey(toc))) continue;
+		if (!/^centurion(?:[_ -]|$)/i.test(name) && fileKey(name) !== 'waystonehd') {
+			const { path, info } = await paths.inspect(toc, true);
+			if (!info) continue;
+			const contents = (await fs.readFile(path, 'utf8')).replace(/\|c[0-9a-f]{8}|\|r/gi, '');
+			if (!/^\s*##\s*Title(?:-enUS)?\s*:[ \t]*Centurion\b/im.test(contents)) continue;
+		}
+		installed.push({ name, directory: join(addons, name) });
 	}
 	if (!installed.length) return;
 
@@ -694,8 +702,9 @@ export async function installMadosManifest(root: string, manifest: Manifest,
 	}
 	report({ done: 0, total: 0, phase: migrated ? 'Finalizing update' : 'Finishing client migration' });
 	await finishInstall(paths, manifest);
-	if (!nativeUiMigrated && manifest.archives.some(entry => fileKey(entry.path) === nativeUiArchive)) {
-		await retireNativeUiAddons(paths);
+	if (manifest.archives.some(entry => fileKey(entry.path) === nativeUiArchive)) {
+		await retireBattlefieldMinimapOverride(paths.root);
+		await retireNativeUiAddons(paths.root);
 		nativeUiMigrated = true;
 	}
 	const stage = dirname(await paths.file(`${scratchName}/runtime.zip`, true));
