@@ -9,12 +9,18 @@ import CheckboxInput from './form/CheckboxInput';
 import IconSpinner from './styled/IconSpinner';
 import TextButton from './styled/TextButton';
 
-const OptionalPatches = () => {
-        const { data: pref } = api.preferences.get.useQuery();
+type RemasteredPacks = {
+        enabled: string[];
+        setEnabled: (enabled: string[]) => void;
+        busy: boolean;
+};
+
+const OptionalPatches = ({ remastered }: { remastered?: RemasteredPacks }) => {
+        const { data: pref } = api.preferences.get.useQuery(undefined, { enabled: !remastered });
         const setPref = api.preferences.set.useMutation();
 
         const invalidate = api.updater.invalidate.useMutation();
-        const { data: canUseDefender } = api.updater.canUseDefender.useQuery();
+        const { data: canUseDefender } = api.updater.canUseDefender.useQuery(undefined, { enabled: !remastered });
         const allowInDefender = api.updater.allowInDefender.useMutation();
         const [defenderResult, setDefenderResult] = useState<
                 Record<string, { ok: boolean; message: string }>
@@ -22,12 +28,23 @@ const OptionalPatches = () => {
 
         const [updaterState, setUpdaterState] = useState<UpdaterStatus['state']>('needsValidation');
         api.updater.observe.useSubscription(undefined, {
+                enabled: !remastered,
                 onData: data => setUpdaterState(data.state)
         });
 
         const isUpdaterBusy = updaterState === 'verifying' || updaterState === 'updating';
         const isMutating = setPref.isLoading || invalidate.isLoading;
-        const isLoading = isUpdaterBusy || isMutating;
+        const isLoading = remastered?.busy ?? (isUpdaterBusy || isMutating);
+        const selected = remastered?.enabled ?? pref?.optionalPatches ?? [];
+        const patches = Object.entries(FileMap).filter(([, patch]) => patch.optional);
+        if (remastered) {
+                patches.push(['hd-players', {
+                        extractPath: 'Data',
+                        optional: true,
+                        label: 'HD Player Models',
+                        description: 'Higher resolution player character models'
+                }]);
+        }
 
         return (
                 <>
@@ -38,10 +55,9 @@ const OptionalPatches = () => {
                                                 <IconSpinner />
                                         </div>
                                 )}
-                                {Object.entries(FileMap)
-                                        .filter(v => v[1].optional)
-                                        .map(([patch, meta]) => {
-                                                const enabled = activeOptionalPatches(pref?.optionalPatches ?? []).includes(patch);
+                                {patches.map(([patch, meta]) => {
+                                                const enabled = selected.includes(patch) &&
+                                                        (patch === 'hd-players' || activeOptionalPatches(selected).includes(patch));
                                                 const result = defenderResult[patch];
                                                 // Windows Defender quarantines some of these files on sight. The
                                                 // player opts in here and Windows asks for permission (UAC). It
@@ -57,14 +73,17 @@ const OptionalPatches = () => {
                                                                                         if (isLoading) return;
                                                                                         // Turning one on turns off any it conflicts with
                                                                                         // (Lumenveil and WowPadX share version.dll).
-                                                                                        const others = (pref?.optionalPatches ?? []).filter(
+                                                                                                const others = selected.filter(
                                                                                                 p =>
                                                                                                         p !== patch &&
                                                                                                         !(v && optionalPatchesConflict(patch, p))
                                                                                         );
-                                                                                        await setPref.mutateAsync({
-                                                                                                optionalPatches: v ? [...others, patch] : others
-                                                                                        });
+                                                                                                const next = v ? [...others, patch] : others;
+                                                                                                if (remastered) {
+                                                                                                        remastered.setEnabled(next);
+                                                                                                        return;
+                                                                                                }
+                                                                                                await setPref.mutateAsync({ optionalPatches: next });
                                                                                         await invalidate.mutateAsync();
                                                                                 }}
                                                                                 label={meta.label ?? patch}

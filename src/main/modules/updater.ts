@@ -131,12 +131,12 @@ export const trackGameProcess = (gameProcess: ChildProcess) => {
 // below would report "not running" for a client the launcher did not start
 // itself - after a launcher restart, for instance. A running client keeps its
 // executable open, so a refused write-open is a reliable stand-in.
-const isClientExecutableLocked = async (clientDir?: string) => {
+const isClientExecutableLocked = async (clientDir?: string, executable = 'WoW.exe') => {
 	if (!clientDir) return false;
 
 	let handle: number | undefined;
 	try {
-		handle = await fs.open(path.join(clientDir, 'WoW.exe'), 'r+');
+		handle = await fs.open(path.join(clientDir, executable), 'r+');
 		return false;
 	} catch (error) {
 		// Only a sharing violation counts. EPERM/EACCES mean a permissions or
@@ -167,11 +167,12 @@ export const isGameRunning = async () => {
 				'Unable to query the Proton/Wine process list; falling back to a lock check on WoW.exe.',
 				'warning'
 			);
-			return isClientExecutableLocked(Preferences.data.clientDir);
+			return (await isClientExecutableLocked(Preferences.data.clientDir)) ||
+				(await isClientExecutableLocked(Preferences.data.clientDir, 'WowClient64.exe'));
 		}
 		return false;
 	}
-	return response.toLowerCase().includes('wow.exe');
+	return /\bwow(?:client64)?\.exe\b/i.test(response);
 };
 
 const fetchFile = async (
@@ -290,7 +291,7 @@ const isCorruptZipLocalHeaderError = (err: unknown): boolean => {
 type ExtractProgressCallback = (progress: number | null, percent?: number) => void;
 
 const extractArchive = async (
-        name: string,
+        _name: string,
         file: string,
         filePath: string,
         progressCb?: ExtractProgressCallback,
@@ -855,6 +856,7 @@ class UpdaterClass extends Observable<UpdaterStatus> {
                                                 return false;
                                         }
 
+                                        const verifiedCachePath = cachePath;
                                         const collectCacheFiles = async (dir: string) => {
                                                 const entries = await fs.readdir(dir);
                                                 const files: string[] = [];
@@ -868,7 +870,7 @@ class UpdaterClass extends Observable<UpdaterStatus> {
                                                         } else {
                                                                 files.push(
                                                                         path
-                                                                                .relative(cachePath, entryPath)
+                                                                                .relative(verifiedCachePath, entryPath)
                                                                                 .replace(/\\/g, '/')
                                                                 );
                                                         }

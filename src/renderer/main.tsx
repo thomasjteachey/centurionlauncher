@@ -9,6 +9,7 @@ import { getQueryKey } from '@trpc/react-query';
 
 import { api } from './utils/api';
 import App from './App';
+import { isMadosLauncher } from '~common/launcherMode';
 
 import './index.css';
 
@@ -57,7 +58,7 @@ ReactDOM.createRoot(document.getElementById('root') as HTMLElement).render(
 		<api.Provider client={trpcClient} queryClient={queryClient}>
 			<QueryClientProvider client={queryClient}>
 				<App />
-				<ReactQueryDevtools />
+				{!isMadosLauncher && <ReactQueryDevtools />}
 			</QueryClientProvider>
 		</api.Provider>
 	</StrictMode>

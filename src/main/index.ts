@@ -1,7 +1,7 @@
 import { join } from 'path';
 
 import fs from 'fs-extra';
-import { app, shell, BrowserWindow, nativeImage } from 'electron';
+import { app, shell, BrowserWindow, Menu, nativeImage } from 'electron';
 import { electronApp, optimizer, is } from '@electron-toolkit/utils';
 import { createIPCHandler } from 'electron-trpc/main';
 
@@ -15,7 +15,16 @@ import {
 	getCompatibilityDiagnostics,
 	getCompatibilityRuntimeSync
 } from './modules/compatibility';
-import { appRouter } from './api/root';
+import { appRouter, madosTestRouter, remasteredTestRouter } from './api/root';
+import { isLocalTestLauncher, isMadosLauncher, isMadosRelease, localTestTitle } from '~common/launcherMode';
+
+const router = isMadosLauncher ? madosTestRouter : isLocalTestLauncher ? remasteredTestRouter : appRouter;
+if (isLocalTestLauncher) {
+	app.setName(isMadosLauncher ? 'Centurion' : localTestTitle);
+	const profile = Preferences.userDataDir;
+	fs.ensureDirSync(profile);
+	app.setPath('userData', profile);
+}
 
 export let mainWindow: BrowserWindow | null = null;
 let isQuitting = false;
@@ -57,6 +66,7 @@ const applyCompatibilitySwitches = () => {
 // easy to miss, so every candidate is written and stderr always gets a copy —
 // stderr is what Proton captures in its own log.
 const breadcrumbPaths = () => {
+	if (isLocalTestLauncher) return [join(app.getPath('userData'), 'startup.log')];
 	const candidates: (() => string)[] = [
 		() => join(Preferences.userDataDir, 'startup.log'),
 		() => join(app.getPath('userData'), 'startup.log'),
@@ -112,7 +122,7 @@ breadcrumb('boot', {
 	argv: process.argv.slice(1),
 	exe: app.getPath('exe'),
 	cwd: process.cwd(),
-	userDataDir: Preferences.userDataDir
+	userDataDir: isLocalTestLauncher ? app.getPath('userData') : Preferences.userDataDir
 });
 
 const compatibility = applyCompatibilitySwitches();
@@ -179,17 +189,17 @@ async function createWindow() {
 
 	const { rememberPosition, windowPosition } = Preferences.data;
 
-	const position = rememberPosition
-		? windowPosition
-		: { width: 800, height: 600 };
+	const defaultSize = isMadosLauncher ? { width: 450, height: 340 } : { width: 800, height: 600 };
+	const position = (rememberPosition && windowPosition) || defaultSize;
 
 	// Create the browser window.
 	const window = new BrowserWindow({
 		...position,
-		minWidth: 800,
-		minHeight: 600,
+		minWidth: defaultSize.width,
+		minHeight: defaultSize.height,
 		icon: windowIcon ?? icon,
 		frame: false,
+		title: isMadosLauncher ? 'Centurion' : isLocalTestLauncher ? localTestTitle : undefined,
 		webPreferences: {
 			preload: join(__dirname, '../preload/index.js'),
 			contextIsolation: true,
@@ -199,7 +209,8 @@ async function createWindow() {
 	});
 	mainWindow = window;
 
-	createIPCHandler({ router: appRouter, windows: [window] });
+	createIPCHandler({ router, windows: [window] });
+	if (isLocalTestLauncher) window.on('page-title-updated', event => event.preventDefault());
 
 	window.on('ready-to-show', () => {
 		if (!window.isDestroyed()) window.show();
@@ -259,6 +270,16 @@ async function createWindow() {
 app.whenReady().then(async () => {
 	breadcrumb('ready');
 
+	if (isLocalTestLauncher) {
+		electronApp.setAppUserModelId(isMadosLauncher ? 'com.centurionpvp.madostest' : 'com.centurionpvp.remasteredtest');
+		Menu.setApplicationMenu(null);
+		Preferences.data = await Preferences.load();
+		await createWindow();
+		breadcrumb('test-window-created');
+		if (isMadosRelease) void LauncherUpdater.check();
+		return;
+	}
+
 	// Initialization
 	Preferences.data = await Preferences.load();
 	const diagnostics = {
@@ -299,6 +320,6 @@ app.on('before-quit', () => {
 
 app.on('window-all-closed', async () => {
 	isQuitting = true;
-	await Logger.saveLog();
+	if (!isLocalTestLauncher) await Logger.saveLog();
 	app.quit();
 });

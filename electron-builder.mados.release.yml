@@ -1,0 +1,21 @@
+appId: com.centurionpvp.launcher
+productName: Centurion
+directories:
+  buildResources: build
+  output: dist-mados-release
+extraMetadata:
+  main: out-mados-release/main/index.js
+  version: 1.2.4
+files:
+  - out-mados-release/**/*
+extraResources:
+  - from: release-tools/mados-vulkan-probe.exe
+    to: mados-vulkan-probe.exe
+npmRebuild: false
+electronLanguages: en
+win:
+  executableName: CenturionLauncher
+  artifactName: CenturionLauncher.${ext}
+  target:
+    - portable
+publish: null

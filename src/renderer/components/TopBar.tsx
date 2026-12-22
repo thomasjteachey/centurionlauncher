@@ -1,15 +1,17 @@
-import { Menu, Minus, X } from 'lucide-react';
+import { Menu, Minus, Settings, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
 
 import { api } from '~renderer/utils/api';
+import { isMadosLauncher } from '~common/launcherMode';
 
 import DialogButton from './styled/DialogButton';
 import TextButton from './styled/TextButton';
 import PreferencesDialog from './PreferencesDialog';
 
-const TopBar = () => {
+const TopBar = ({ remasteredTest }: { remasteredTest: boolean }) => {
 	const [safeToQuit, setSafeToQuit] = useState(true);
 	api.updater.observe.useSubscription(undefined, {
+		enabled: !remasteredTest,
 		onData: ({ state }) =>
 			setSafeToQuit(state !== 'verifying' && state !== 'updating')
 	});
@@ -50,7 +52,7 @@ const TopBar = () => {
 			>
 				{open => (
 					<TextButton
-						icon={Menu}
+						icon={isMadosLauncher ? Settings : Menu}
 						title="Settings"
 						onClick={open}
 						size={16}

@@ -113,9 +113,10 @@ class LauncherUpdaterClass extends Observable<LauncherUpdaterStatus> {
 			.readFile(versionPath, 'utf8')
 			.then(value => value.trim())
 			.catch(() => '');
-		return /^\d+(?:\.\d+){1,3}$/.test(storedVersion)
+		const packaged = app.getVersion();
+		return /^\d+(?:\.\d+){1,3}$/.test(storedVersion) && compareVersions(storedVersion, packaged) > 0
 			? storedVersion
-			: app.getVersion();
+			: packaged;
 	}
 
 	#setStatus(status: LauncherUpdaterStatus) {
