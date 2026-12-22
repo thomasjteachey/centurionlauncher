@@ -23,8 +23,8 @@ const stateName = '.launcher/mados-install.json';
 const verifiedName = '.launcher/mados-verified.json';
 const markerName = 'CenturionOptions/LiveGraphics.enabled';
 const packName = 'CenturionOptions/ActiveTestPacks.txt';
-const skyboxArchive = 'centurionoptions/disabledgraphics/data/patch-k.mpq';
 const skyboxPack = 'forever-skyboxes';
+const initialPacks = ['hd-textures', 'hd-creatures', 'hd-spells', 'hd-players', skyboxPack, 'forever-weather'];
 const nativeUiArchive = 'data/patch-r.mpq';
 const managedAddonFiles = new Set([
 	'interface/addons/centurion_gmminimaplayout/minimaplayout.lua',
@@ -622,7 +622,7 @@ async function retireExtraPatches(paths: InstallPaths, kept: Set<string>) {
 	}
 }
 
-async function finishInstall(paths: InstallPaths, manifest: Manifest) {
+async function finishInstall(paths: InstallPaths, manifest: Manifest, migrated: boolean) {
 	const kept = new Set([...manifest.archives, ...manifest.runtime].map(entry => fileKey(entry.path)));
 	await retireLegacyClientFiles(paths.root);
 	await retireLooseUi(paths.root);
@@ -653,22 +653,32 @@ async function finishInstall(paths: InstallPaths, manifest: Manifest) {
 			return undefined;
 		})
 		: undefined;
-	const packs: string[] = saved !== undefined
+	const marker = await paths.file(markerName);
+	const configured = await fs.pathExists(marker);
+	let packs: string[] = saved !== undefined
 		? saved.trim().split(',')
 		: Array.isArray(previous?.optionalPatches)
 			? previous.optionalPatches.filter((pack: unknown) => typeof pack === 'string')
 			: [];
-	const hasSkyboxes = manifest.archives.some(entry => fileKey(entry.path) === skyboxArchive || fileKey(entry.path) === 'data/patch-k.mpq');
-	const useSkyboxes = hasSkyboxes && packs.lastIndexOf(skyboxPack) > packs.lastIndexOf('world-terrain');
+	// The old launcher saves [] even if the player never touched graphics.
+	// A Mados selection (including "none"), marker or receipt always wins.
+	if (!migrated && !configured && saved === undefined) {
+		const legacy = activeRemasteredPacks(packs).filter(pack => pack === 'hd-bgs' || pack === 'world-terrain');
+		// Alt World takes precedence over the default skyboxes.
+		packs = [...initialPacks, ...legacy];
+	}
+	// Core pack archives are mandatory. Weather and skyboxes can be stored in
+	// either location supported by the native client or absent in older feeds.
+	const hasArchive = (name: string) => kept.has('data/' + name) || kept.has('centurionoptions/disabledgraphics/data/' + name);
+	const useSkyboxes = hasArchive('patch-k.mpq') && packs.lastIndexOf(skyboxPack) > packs.lastIndexOf('world-terrain');
 	const selection = activeRemasteredPacks(useSkyboxes ? packs.filter(pack => pack !== 'world-terrain') : packs);
 	if (useSkyboxes) selection.push(skyboxPack);
-	if (packs.includes('forever-weather') && manifest.archives.some(entry => fileKey(entry.path) === 'data/patch-j.mpq')) {
+	if (packs.includes('forever-weather') && hasArchive('patch-j.mpq')) {
 		selection.push('forever-weather');
 	}
 	const normalized = (selection.join(',') || 'none') + '\n';
 	if (saved !== normalized) await writeText(active, normalized);
-	const marker = await paths.file(markerName);
-	if (!(await fs.pathExists(marker))) {
+	if (!configured) {
 		const config = await paths.file('WTF/Config.wtf');
 		const text = await fs.readFile(config, 'utf8').catch(error => {
 			if (error.code !== 'ENOENT') throw error;
@@ -737,7 +747,7 @@ export async function installMadosManifest(root: string, manifest: Manifest,
 		throw error;
 	}
 	report({ done: 0, total: 0, phase: migrated ? 'Finalizing update' : 'Finishing client migration' });
-	await finishInstall(paths, manifest);
+	await finishInstall(paths, manifest, migrated);
 	if (manifest.archives.some(entry => fileKey(entry.path) === nativeUiArchive)) {
 		await retireBattlefieldMinimapOverride(paths.root);
 		await retireNativeUiAddons(paths.root);
