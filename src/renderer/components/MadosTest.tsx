@@ -10,7 +10,9 @@ const MadosTest = ({ clientDir }: { clientDir?: string }) => {
 		refetchOnMount: 'always',
 		refetchOnWindowFocus: 'always'
 	});
-	const launch = api.mados.play.useMutation();
+	const launch = api.mados.play.useMutation({
+		onError: () => { void utils.mados.status.invalidate(); }
+	});
 	const update = api.mados.update.useMutation({
 		onSuccess: async () => {
 			launch.reset();
@@ -41,12 +43,12 @@ const MadosTest = ({ clientDir }: { clientDir?: string }) => {
 	const available = launcherUpdate || gameUpdate;
 	const updateLabel = launcherUpdate ? 'Update Launcher' : 'Update Game';
 	const busy = launch.isLoading || update.isLoading || launcherInstall.isLoading;
-	const buttonLabel = launcherInstall.isLoading ? 'Updating Launcher…' :
-		update.isLoading ? 'Updating Game…' :
-		launch.isLoading ? 'Starting…' :
+	const buttonLabel = launcherInstall.isLoading ? 'Updating Launcher\u2026' :
+		update.isLoading ? 'Updating Game\u2026' :
+		launch.isLoading ? 'Starting\u2026' :
 		available ? updateLabel :
 		canPlay ? 'Play' :
-		checking ? 'Checking for updates…' : undefined;
+		checking ? 'Checking for updates\u2026' : undefined;
 	const error = launcherInstall.error?.message ?? update.error?.message ?? launch.error?.message ?? status.error?.message;
 	const showProgress = isMadosRelease && update.isLoading;
 	const progressLabel = showProgress ? progress.data?.phase ?? 'Preparing game update' : undefined;
