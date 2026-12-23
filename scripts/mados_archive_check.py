@@ -26,12 +26,31 @@ STOCK_UI_ARCHIVES = {
 }
 UI_ROOTS = ('interface/framexml/', 'interface/gluexml/')
 CHAR_BASE_INFO = 'DBFilesClient/CharBaseInfo.dbc'
-TOOLS = Path(__file__).resolve().parents[2]
+PACKAGE_VERSION = r'\d+\.\d{5}'
+CHUNK = 4 << 20
+# The downloads server keeps the reader with Item Forge; a dev checkout has it in wow/tools.
+MPQ_READERS = (Path.home() / 'itemforge/app/mpqpy/mpqread.py',
+               Path(__file__).resolve().parents[2] / 'mpqpy/mpqread.py')
 
 
 def configure_parser(parser):
-    parser.add_argument('--mpq-reader', type=Path,
-                        default=os.environ.get('CENTURION_MPQ_READER', TOOLS / 'mpqpy/mpqread.py'))
+    default = os.environ.get('CENTURION_MPQ_READER') or next((p for p in MPQ_READERS if p.is_file()), MPQ_READERS[0])
+    parser.add_argument('--mpq-reader', type=Path, default=Path(default))
+
+
+def copy_hashing(source, dest=None):
+    """SHA-256 of a binary stream, copying it to `dest` on the way when given."""
+    result = sha256()
+    for chunk in iter(lambda: source.read(CHUNK), b''):
+        result.update(chunk)
+        if dest is not None:
+            dest.write(chunk)
+    return result.hexdigest()
+
+
+def sha256_file(path):
+    with path.open('rb') as stream:
+        return copy_hashing(stream)
 
 
 def archive_reader(path):
@@ -106,14 +125,10 @@ def check_packages(feed, reader_path):
             required.discard(name)
             version = version_file.read_text('ascii')
             stamp, package, *records = version_file.with_suffix('.sha256').read_text('ascii').splitlines()
-            if stamp != version or not re.fullmatch(r'\d+\.\d{5}', version):
+            if stamp != version or not re.fullmatch(PACKAGE_VERSION, version):
                 raise ValueError(f'Inconsistent version for {name}')
             archive = version_file.with_suffix('.zip')
-            checksum = sha256()
-            with archive.open('rb') as stream:
-                for block in iter(lambda: stream.read(4 << 20), b''):
-                    checksum.update(block)
-            if package != f'{checksum.hexdigest()} {archive.stat().st_size} {archive.name}':
+            if package != f'{sha256_file(archive)} {archive.stat().st_size} {archive.name}':
                 raise ValueError(f'Invalid ZIP for {name}')
             if name in ('runtime', 'extras'):
                 continue
@@ -121,15 +136,12 @@ def check_packages(feed, reader_path):
                 raise ValueError(f'Invalid MPQ package {name}')
             digest, size, target = records[0].split(' ', 2)
             dest = Path(work) / (name + '.MPQ')
-            checksum = sha256()
             with ZipFile(archive) as bundle:
                 if bundle.namelist() != [dest.name] or Path(target).name != dest.name:
                     raise ValueError(f'Unexpected payload for {name}')
                 with bundle.open(dest.name) as src, dest.open('xb') as out:
-                    for block in iter(lambda: src.read(4 << 20), b''):
-                        checksum.update(block)
-                        out.write(block)
-            if checksum.hexdigest() != digest or dest.stat().st_size != int(size):
+                    checksum = copy_hashing(src, out)
+            if checksum != digest or dest.stat().st_size != int(size):
                 raise ValueError(f'Invalid MPQ payload for {name}')
             archives.append((target, dest))
         if required:

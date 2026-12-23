@@ -25,13 +25,17 @@ const packName = 'CenturionOptions/ActiveTestPacks.txt';
 const skyboxPack = 'forever-skyboxes';
 const initialPacks = ['hd-textures', 'hd-creatures', 'hd-spells', 'hd-players', skyboxPack, 'forever-weather'];
 const managedAddonFiles = new Set(minimapFiles.map(path => path.toLowerCase()));
-const retiredInterfaceArchives = ['Data/patch-L.MPQ', 'CenturionOptions/DisabledGraphics/Data/patch-L.MPQ'];
+// Archives older launchers installed that no Mados package replaces.
+const retiredArchives = [
+	'Data/patch-Z.MPQ', 'Data/patch-P.MPQ', 'Data/patch-Y.MPQ', 'Data/patch-L.MPQ',
+	'Data/enUS/patch-enUS-V.MPQ', 'Data/enUS/patch-enUS-X.MPQ',
+	'CenturionOptions/DisabledGraphics/Data/patch-L.MPQ'
+];
 
 type InstallState = {
 	versions?: Versions;
 	complete: boolean;
 	migrated?: boolean;
-	nativeUiMigrated?: boolean;
 	uiRepairVersion?: number;
 };
 type LocalFile = { path: string; info?: BigIntStats };
@@ -163,6 +167,16 @@ async function writeText(file: string, text: string) {
 	}
 }
 
+/** Reads a file with `read`, or returns `fallback` when it does not exist. */
+async function readOptional<T>(read: () => Promise<T>, fallback: T): Promise<T> {
+	try {
+		return await read();
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+		return fallback;
+	}
+}
+
 async function safeUnlink(file: string) {
 	try {
 		await unlink(file);
@@ -173,10 +187,7 @@ async function safeUnlink(file: string) {
 
 export async function readInstallState(root: string): Promise<InstallState | undefined> {
 	const file = await new InstallPaths(root).file(stateName, true);
-	return fs.readJson(file).catch(error => {
-		if (error.code !== 'ENOENT') throw error;
-		return undefined;
-	});
+	return readOptional(() => fs.readJson(file), undefined);
 }
 
 async function changedPackages(root: string, installed: InstallState | undefined, versions: Versions) {
@@ -351,11 +362,6 @@ export async function retireLegacyClientFiles(root: string) {
 	}
 }
 
-const retired = [
-	'Data/patch-Z.MPQ', 'Data/patch-P.MPQ', 'Data/patch-Y.MPQ', 'Data/enUS/patch-enUS-V.MPQ',
-	'Data/enUS/patch-enUS-X.MPQ'
-];
-
 export async function retireBattlefieldMinimapOverride(root: string) {
 	// Native flag tracking hooks the stock minimap. Older installs may have a
 	// loose Lua override that prevents the Blizzard addon from loading.
@@ -433,78 +439,84 @@ async function retireExtraPatches(paths: InstallPaths, kept: Set<string>) {
 	}
 }
 
-async function finishInstall(paths: InstallPaths, kept: Set<string>, migrated: boolean) {
+async function retireOldFiles(paths: InstallPaths, kept: Set<string>) {
 	await retireLegacyClientFiles(paths.root);
 	await retireLooseUi(paths.root);
 	await retireExtraPatches(paths, kept);
 	const managed = Object.values(FileMap).flatMap(meta =>
 		(meta.files ?? []).concat(meta.removeWhenUnused ?? []).map(name => `${meta.extractPath}/${name}`));
-	for (const name of new Set([...retired, ...retiredInterfaceArchives, ...managed])) {
+	for (const name of new Set([...retiredArchives, ...managed])) {
 		const safe = name.replace(/\\/g, '/').replace(/^\.\//, '');
 		if (!safe || kept.has(fileKey(safe)) || /^(?:WTF|Interface|Fonts|Screenshots|\.launcher)\//i.test(safe)) continue;
-		const file = await paths.file(safe, true);
-		await safeUnlink(file);
+		await safeUnlink(await paths.file(safe, true));
 	}
 	for (const folder of ['cached', 'downloads'] as const) {
 		const cache = join(paths.root, '.launcher', folder);
 		if (!(await fs.pathExists(cache))) continue;
-		await legacyCaches(paths.root, folder);
+		await legacyCaches(paths.root, folder); // refuses a cache that links outside the game folder
 		await fs.remove(cache);
 	}
+}
 
+/**
+ * Writes the in-game graphics pack selection. A saved Mados selection (even
+ * "none") wins; otherwise the old launcher's choices carry over, and a first
+ * install adds the default packs to its battleground and Alt World choices.
+ */
+async function selectGraphicsPacks(paths: InstallPaths, kept: Set<string>, firstInstall: boolean) {
 	const active = await paths.file(packName);
-	const saved = await fs.readFile(active, 'utf8').catch(error => {
-		if (error.code !== 'ENOENT') throw error;
-		return undefined;
-	});
-	const previous = saved === undefined
-		? await fs.readJson(await paths.file('.launcher/settings.json', true), { throws: false }).catch(error => {
-			if (error.code !== 'ENOENT') throw error;
-			return undefined;
-		})
-		: undefined;
-	const marker = await paths.file(markerName);
-	const configured = await fs.pathExists(marker);
-	let packs: string[] = saved !== undefined
-		? saved.trim().split(',')
-		: Array.isArray(previous?.optionalPatches)
+	const saved = await readOptional(() => fs.readFile(active, 'utf8'), undefined);
+	let packs: string[];
+	if (saved !== undefined) {
+		packs = saved.trim().split(',');
+	} else {
+		const settings = await paths.file('.launcher/settings.json', true);
+		const previous = await readOptional(() => fs.readJson(settings, { throws: false }), undefined);
+		packs = Array.isArray(previous?.optionalPatches)
 			? previous.optionalPatches.filter((pack: unknown) => typeof pack === 'string')
 			: [];
-	// The old launcher saves [] even if the player never touched graphics.
-	// A Mados selection (including "none"), marker or receipt always wins.
-	if (!migrated && !configured && saved === undefined) {
-		const legacy = activeRemasteredPacks(packs).filter(pack => pack === 'hd-bgs' || pack === 'world-terrain');
-		// Alt World takes precedence over the default skyboxes.
-		packs = [...initialPacks, ...legacy];
+		// The old launcher saves [] even if the player never touched graphics.
+		if (firstInstall) {
+			packs = [...initialPacks, ...activeRemasteredPacks(packs).filter(pack => pack === 'hd-bgs' || pack === 'world-terrain')];
+		}
 	}
-	// Core pack archives are mandatory. Weather and skyboxes can be stored in
-	// either location supported by the native client or absent in older feeds.
+	// Weather and skyboxes may sit in either archive location the client reads,
+	// or be absent from older feeds. Alt World and the skyboxes exclude each
+	// other; whichever was chosen last wins.
 	const hasArchive = (name: string) => kept.has('data/' + name) || kept.has('centurionoptions/disabledgraphics/data/' + name);
 	const useSkyboxes = hasArchive('patch-k.mpq') && packs.lastIndexOf(skyboxPack) > packs.lastIndexOf('world-terrain');
 	const selection = activeRemasteredPacks(useSkyboxes ? packs.filter(pack => pack !== 'world-terrain') : packs);
 	if (useSkyboxes) selection.push(skyboxPack);
-	if (packs.includes('forever-weather') && hasArchive('patch-j.mpq')) {
-		selection.push('forever-weather');
-	}
+	if (packs.includes('forever-weather') && hasArchive('patch-j.mpq')) selection.push('forever-weather');
 	const normalized = (selection.join(',') || 'none') + '\n';
 	if (saved !== normalized) await writeText(active, normalized);
+}
+
+/**
+ * Switches Config.wtf to Vulkan. A fresh install also starts with VSync off;
+ * a repair (missing marker on a migrated client) keeps the player's VSync.
+ */
+async function seedConfig(paths: InstallPaths, migrated: boolean) {
+	const config = await paths.file('WTF/Config.wtf');
+	const text = await readOptional(() => fs.readFile(config, 'utf8'), '');
+	const eol = text && !text.includes('\r\n') ? '\n' : '\r\n';
+	const lines = text.split(/\r?\n/).filter(line => {
+		const key = /^\s*SET\s+(\S+)/i.exec(line)?.[1].toLowerCase();
+		return key !== 'gxapi' && (migrated || key !== 'gxvsync');
+	});
+	if (lines[lines.length - 1] === '') lines.pop();
+	lines.push('SET gxApi "vulkan"');
+	if (!migrated) lines.push('SET gxVSync "0"');
+	await writeText(config, lines.join(eol) + eol);
+}
+
+async function finishInstall(paths: InstallPaths, kept: Set<string>, migrated: boolean) {
+	await retireOldFiles(paths, kept);
+	const marker = await paths.file(markerName);
+	const configured = await fs.pathExists(marker);
+	await selectGraphicsPacks(paths, kept, !migrated && !configured);
 	if (!configured) {
-		const config = await paths.file('WTF/Config.wtf');
-		const text = await fs.readFile(config, 'utf8').catch(error => {
-			if (error.code !== 'ENOENT') throw error;
-			return '';
-		});
-		// A missing marker can also mean a repair. Restore Vulkan in that case,
-		// but leave the player's VSync preference (including an absent key) alone.
-		const eol = text && !text.includes('\r\n') ? '\n' : '\r\n';
-		const lines = text.split(/\r?\n/).filter(line => {
-			const key = /^\s*SET\s+(\S+)/i.exec(line)?.[1].toLowerCase();
-			return key !== 'gxapi' && (migrated || key !== 'gxvsync');
-		});
-		if (lines[lines.length - 1] === '') lines.pop();
-		lines.push('SET gxApi "vulkan"');
-		if (!migrated) lines.push('SET gxVSync "0"');
-		await writeText(config, lines.join(eol) + eol);
+		await seedConfig(paths, migrated);
 		await writeText(marker, 'Centurion in-game graphics packs\n');
 	}
 }
@@ -522,10 +534,8 @@ export async function migrateMados(root: string, report: Report, force = false) 
 	const patches = await Promise.all(Array.from(changed, name => readPatch(name, versions[name])));
 	const caches = migrated ? [] : await legacyCaches(paths.root);
 	const cacheFile = await paths.file(verifiedName);
-	const cache = fullCheck ? new Map<string, string>() : parseVerificationCache(await fs.readJson(cacheFile, { throws: false }).catch(error => {
-		if (error.code !== 'ENOENT') throw error;
-		return undefined;
-	}));
+	const cache = fullCheck ? new Map<string, string>()
+		: parseVerificationCache(await readOptional(() => fs.readJson(cacheFile, { throws: false }), undefined));
 	const verified = new VerifiedFiles(cache);
 	// An interrupted update must be retried before Play. Keep the last completed versions
 	// until all ZIPs and their individual files have passed verification.
@@ -549,7 +559,5 @@ export async function migrateMados(root: string, report: Report, force = false) 
 		await fs.remove(stage);
 	}
 	await verified.save(cacheFile, fullCheck);
-	await writeText(receipt, JSON.stringify({
-		versions, complete: true, verifiedFiles: true, uiRepairVersion: 1, nativeUiMigrated: true
-	}));
+	await writeText(receipt, JSON.stringify({ versions, complete: true, uiRepairVersion: 1 } satisfies InstallState));
 }

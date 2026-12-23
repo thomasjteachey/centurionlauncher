@@ -82,6 +82,10 @@ async function publish(name, entries, version = '1.00001') {
     files.set(name + '.zip', data);
     files.set(name + '.sha256', [version, checksum(name + '.zip', data), ...entries.map(([file, bytes]) => checksum(file, bytes))].join('\n') + '\n');
     files.set(name + '.version', version);
+    // Like publish-mados-patch.py, rebuild the index from every .version last.
+    const index = {};
+    for (const [file, text] of files) if (file.endsWith('.version')) index[file.slice(0, -8)] = text;
+    files.set('versions.json', JSON.stringify(index));
 }
 
 Object.assign(exports, { loadInstaller, publish, files, downloads });

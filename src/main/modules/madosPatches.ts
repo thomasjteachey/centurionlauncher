@@ -36,24 +36,37 @@ export const patchUrl = (file: string, version?: string) => {
 	return url.href;
 };
 
-async function readPatchText(file: string, version?: string) {
+async function readPatchText(file: string, version?: string, maxBytes = 8 * 1024 * 1024) {
 	const response = await updateFetch(patchUrl(file, version), {
 		agent, redirect: 'error', headers: { 'Cache-Control': 'no-cache' }, retries: 1,
-		timeout: 15000, size: version ? 8 * 1024 * 1024 : 32
+		timeout: 15000, size: maxBytes
 	});
 	if (!response.ok) throw new Error('Could not check ' + file + ' (' + response.status + ').');
 	return (await response.text()).trim();
 }
 
-// A status refresh and a simultaneous Play check can share the same requests.
+const packageNames = () => [...mpqPackages.keys(), 'extras', 'runtime'];
+
+async function readVersions(): Promise<Versions> {
+	// versions.json is rewritten after every package it lists, so each version
+	// it names already has its ZIP and checksums. Packages this launcher does not
+	// know (added for newer launchers) are ignored.
+	const index: unknown = JSON.parse(await readPatchText('versions.json', undefined, 64 * 1024));
+	const versions: Versions = {};
+	for (const name of packageNames()) {
+		const version = (index as Partial<Versions>)?.[name];
+		if (typeof version !== 'string' || !/^\d+\.\d{5}$/.test(version)) {
+			throw new Error('Invalid patch version for ' + name + '.');
+		}
+		versions[name] = version;
+	}
+	return versions;
+}
+
+// A status refresh and a simultaneous Play check can share the same request.
 let pending: Promise<Versions> | undefined;
 export function patchVersions() {
-	const names = [...mpqPackages.keys(), 'extras', 'runtime'];
-	pending ??= Promise.all(names.map(async name => {
-		const version = await readPatchText(name + '.version');
-		if (!/^\d+\.\d{5}$/.test(version)) throw new Error('Invalid patch version for ' + name + '.');
-		return [name, version] as const;
-	})).then(entries => Object.fromEntries(entries)).finally(() => { pending = undefined; });
+	pending ??= readVersions().finally(() => { pending = undefined; });
 	return pending;
 }
 

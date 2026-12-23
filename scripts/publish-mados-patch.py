@@ -1,20 +1,20 @@
 """Publish independent Mados packages on the downloads server.
 
-Once: --bootstrap /var/www/html/downloads/mados/1.2.37 --manifest-sha256 <trusted digest>
-Later: --mpq /tmp/patch-enUS-A.MPQ, --runtime /tmp/runtime.zip or --extras /tmp/extras.zip
-Pass --mpq-reader ~/itemforge/app/mpqpy/mpqread.py when checking MPQs.
+Usage: --mpq /tmp/patch-enUS-A.MPQ (repeatable), --runtime /tmp/runtime.zip, --extras /tmp/extras.zip
+--reindex only rewrites versions.json from the published .version files.
 """
 import argparse
 import fcntl
-from hashlib import sha256
 import json
 import os
 from pathlib import Path
 import re
 import shutil
-import sys
 from tempfile import TemporaryDirectory
 from zipfile import ZipFile, ZIP_DEFLATED, ZIP_STORED
+
+from mados_archive_check import (PACKAGE_VERSION, REALM_PATCH, STOCK_UI_ARCHIVES, check_archives,
+                                 configure_parser, copy_hashing, sha256_file)
 
 
 DEFAULT_OUTPUT = Path('/var/www/html/downloads/mados/patches')
@@ -31,27 +31,13 @@ def require(condition, message):
         raise ValueError(message)
 
 
-def digest(stream, output=None):
-    result = sha256()
-    for chunk in iter(lambda: stream.read(4 << 20), b''):
-        result.update(chunk)
-        if output is not None:
-            output.write(chunk)
-    return result.hexdigest()
-
-
 def record(path, size, checksum):
     require(re.fullmatch('[0-9a-f]{64}', checksum) and size >= 0, f'Bad metadata for {path}')
     return f'{checksum} {size} {path}'
 
 
 def describe(file):
-    with file.open('rb') as stream:
-        return record(file.name, file.stat().st_size, digest(stream))
-
-
-def metadata(entry):
-    return record(entry['path'], entry['size'], entry['sha256'])
+    return record(file.name, file.stat().st_size, sha256_file(file))
 
 
 def read_current(output, name):
@@ -60,7 +46,7 @@ def read_current(output, name):
         require(path.is_file() and not path.is_symlink(), f'Missing or linked file: {path}')
     version = (output / (name + '.version')).read_text('ascii')
     lines = (output / (name + '.sha256')).read_text('ascii').splitlines()
-    require(re.fullmatch(r'\d+\.\d{5}', version) and len(lines) >= 3 and lines[0] == version
+    require(re.fullmatch(PACKAGE_VERSION, version) and len(lines) >= 3 and lines[0] == version
             and lines[1].endswith(f' {name}.zip'), f'Inconsistent published version for {name}')
     return version, lines[1:]
 
@@ -80,14 +66,12 @@ def pack(zip_path, files, mpq=False):
             member = Path(path).name if mpq else path
             size = file.stat().st_size
             with file.open('rb') as src, archive.open(member, 'w', force_zip64=size >= 2**31 - 1) as dest:
-                records.append(record(path, size, digest(src, dest)))
+                records.append(record(path, size, copy_hashing(src, dest)))
             require(archive.getinfo(member).file_size == size, f'{file} changed while packaging')
     return records
 
 
-def runtime_records(bundle, trusted=None):
-    """Only reuse the original file hashes if the whole ZIP matched a pinned release."""
-    expected = {entry['path']: entry for entry in trusted or []}
+def runtime_records(bundle):
     seen, rows = set(), []
     with ZipFile(bundle) as archive:
         for info in archive.infolist():
@@ -98,15 +82,9 @@ def runtime_records(bundle, trusted=None):
                      all(re.fullmatch(r'[a-zA-Z0-9_-][a-zA-Z0-9_.-]*', part) and not part.endswith('.')
                          for part in parts))), f'Unexpected runtime member: {path}')
             seen.add(path.lower())
-            if trusted is not None:
-                entry = expected.pop(path, None)
-                require(entry and info.file_size == entry['size'], f'Unexpected runtime file: {path}')
-                rows.append(metadata(entry))
-            else:
-                with archive.open(info) as stream:
-                    rows.append(record(path, info.file_size, digest(stream)))
-    require(not expected and {s.lower() for s in RUNTIME_ROOT | {'forever_data/ar_world_light.txt'}} <= seen,
-            'Incomplete runtime ZIP')
+            with archive.open(info) as stream:
+                rows.append(record(path, info.file_size, copy_hashing(stream)))
+    require({s.lower() for s in RUNTIME_ROOT | {'forever_data/ar_world_light.txt'}} <= seen, 'Incomplete runtime ZIP')
     return rows
 
 
@@ -123,68 +101,26 @@ def extras_records(bundle):
         validate_extras(archive.namelist())
         for info in archive.infolist():
             with archive.open(info) as stream:
-                rows.append(record(info.filename, info.file_size, digest(stream)))
+                rows.append(record(info.filename, info.file_size, copy_hashing(stream)))
     return rows
 
 
 def check_mpqs(args, files, scratch):
-    sys.path.append(str(Path.home() / 'wow/tools/mados-release'))
-    from mados_archive_check import check_archives, REALM_PATCH, STOCK_UI_ARCHIVES
-
-    # The installed sidecars and ZIPs supply the gate's stock UI and realm inputs after migration.
-    if not args.bootstrap:
-        missing = (STOCK_UI_ARCHIVES | {REALM_PATCH}) - {path.lower() for path in files}
-        for file in args.output.glob('*.sha256'):
-            if file.stem.lower() not in {Path(path).stem for path in missing}:
-                continue
-            _, rows = read_current(args.output, file.stem)
-            path = installed_mpq(file.stem, rows)
-            zip_path = file.with_suffix('.zip')
-            require(describe(zip_path) == rows[0], f'Bad published ZIP: {file.stem}')
-            copy = scratch / Path(path).name
-            with ZipFile(zip_path) as archive, archive.open(copy.name) as src, copy.open('xb') as dest:
-                checksum = digest(src, dest)
-            require(record(path, copy.stat().st_size, checksum) == rows[1], f'Bad published MPQ: {path}')
-            files[path] = copy
+    # The gate needs the stock UI and realm archives; take the published ones that are not being replaced.
+    missing = {Path(path).stem for path in (STOCK_UI_ARCHIVES | {REALM_PATCH}) - {path.lower() for path in files}}
+    for file in args.output.glob('*.sha256'):
+        if file.stem.lower() not in missing:
+            continue
+        _, rows = read_current(args.output, file.stem)
+        path = installed_mpq(file.stem, rows)
+        zip_path = file.with_suffix('.zip')
+        require(describe(zip_path) == rows[0], f'Bad published ZIP: {file.stem}')
+        copy = scratch / Path(path).name
+        with ZipFile(zip_path) as archive, archive.open(copy.name) as src, copy.open('xb') as dest:
+            checksum = copy_hashing(src, dest)
+        require(record(path, copy.stat().st_size, checksum) == rows[1], f'Bad published MPQ: {path}')
+        files[path] = copy
     print(f'Checked {check_archives(files.items(), args.mpq_reader)} Mados MPQs', flush=True)
-
-
-def bootstrap(args, stage):
-    feed = args.bootstrap
-    data = (feed / 'manifest.json').read_bytes()
-    if args.manifest_sha256:
-        require(sha256(data).hexdigest() == args.manifest_sha256, 'Wrong bootstrap digest')
-    old = json.loads(data)
-    require(old['schema'] == 1, 'Unsupported bootstrap format')
-    mpqs, extras, expected = {}, {}, {}
-    names = {'runtime', 'extras'}
-    for entry in old['archives']:
-        path = entry['path']
-        expected[path] = metadata(entry)
-        blob = feed / 'assets' / (entry['sha256'] + '.bin')
-        require(blob.stat().st_size == entry['size'], f'Incorrect asset size: {path}')
-        if re.fullmatch(MPQ_PATH, path, re.I):
-            name = Path(path).stem.lower()
-            require(name not in names, f'Duplicate MPQ basename: {name}')
-            names.add(name)
-            mpqs[path] = blob
-        else:
-            require(path not in extras, f'Duplicate extra: {path}')
-            extras[path] = blob
-    validate_extras(extras)
-    check_mpqs(args, mpqs, stage.parent)
-    for path, blob in mpqs.items():
-        name = Path(path).stem
-        rows = pack(stage / (name + '.zip'), {path: blob}, mpq=True)
-        require(rows == [expected[path]], f'Asset hash mismatch: {path}')
-        yield name, rows
-    rows = pack(stage / 'extras.zip', extras)
-    require(rows == [expected[path] for path in extras], 'Incorrect extras')
-    yield 'extras', rows
-    bundle = stage / 'runtime.zip'
-    shutil.copyfile(feed / bundle.name, bundle)
-    require(describe(bundle) == metadata(old['bundle']), 'Runtime ZIP hash mismatch')
-    yield 'runtime', runtime_records(bundle, old['runtime'] if args.manifest_sha256 else None)
 
 
 def updates(args, stage):
@@ -209,6 +145,23 @@ def updates(args, stage):
             yield name, inspect(bundle)
 
 
+def next_version(previous):
+    """1.00009 -> 1.00010; the five digits roll over into the major number."""
+    number = int(previous.replace('.', '')) + 1
+    return f'{number // 100000}.{number % 100000:05d}'
+
+
+def write_index(output):
+    """versions.json lets the launcher check every package with one request.
+    Written last, after every ZIP, checksum and .version it names."""
+    versions = {file.stem: file.read_text('ascii') for file in sorted(output.glob('*.version'))}
+    require(all(re.fullmatch(PACKAGE_VERSION, version) for version in versions.values()), 'Bad .version file')
+    staged = output / '.versions.json.tmp'
+    staged.write_text(json.dumps(versions, indent=0, sort_keys=True) + '\n', 'ascii')
+    staged.chmod(0o644)
+    os.replace(staged, output / 'versions.json')
+
+
 def publish(output, stage, names):
     # Hard links keep the previous versions until every replacement succeeds.
     replaced = []
@@ -229,32 +182,29 @@ def publish(output, stage, names):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output', type=Path, default=DEFAULT_OUTPUT)
-    parser.add_argument('--bootstrap', type=Path)
-    parser.add_argument('--manifest-sha256', help='Trusted digest of the old bootstrap metadata')
     parser.add_argument('--mpq', action='append', type=Path, default=[])
     parser.add_argument('--runtime', type=Path, help='Complete replacement runtime ZIP')
     parser.add_argument('--extras', type=Path, help='Complete replacement doublejump and minimap ZIP')
-    parser.add_argument('--mpq-reader', type=Path, default=Path.home() / 'itemforge/app/mpqpy/mpqread.py')
     parser.add_argument('--check-only', action='store_true')
+    parser.add_argument('--reindex', action='store_true', help='Only rewrite versions.json')
+    configure_parser(parser)
     args = parser.parse_args()
-    if bool(args.bootstrap) == bool(args.mpq or args.runtime or args.extras) or (args.manifest_sha256 and not args.bootstrap):
-        parser.error('Choose --bootstrap [--manifest-sha256 HASH] or a combination of --mpq, --runtime and --extras')
+    if not (args.reindex or args.mpq or args.runtime or args.extras):
+        parser.error('Choose --reindex or any of --mpq, --runtime and --extras')
     output = args.output.absolute()
     require(not output.is_symlink(), 'Refusing a linked output directory')
     with (output.parent / '.launcher-publish.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        require(not args.bootstrap or not output.exists() or not any(output.iterdir()),
-                'Bootstrap requires a new or empty output directory')
+        if args.reindex:
+            write_index(output)
+            print(f'Rewrote {output / "versions.json"}')
+            return
         with TemporaryDirectory(prefix='.publish-patches-', dir=output.parent) as tmp:
             stage = Path(tmp) / 'packages'
             stage.mkdir()
             names = []
-            for name, rows in (bootstrap if args.bootstrap else updates)(args, stage):
-                version = '1.00001'
-                if not args.bootstrap:
-                    previous, _ = read_current(output, name)
-                    next_number = int(previous.replace('.', '')) + 1
-                    version = f'{next_number // 100000}.{next_number % 100000:05d}'
+            for name, rows in updates(args, stage):
+                version = next_version(read_current(output, name)[0])
                 package = describe(stage / (name + '.zip'))
                 (stage / (name + '.sha256')).write_bytes(('\n'.join([version, package, *rows]) + '\n').encode('ascii'))
                 (stage / (name + '.version')).write_bytes(version.encode('ascii'))
@@ -264,11 +214,8 @@ def main():
                 return
             for file in stage.iterdir():
                 file.chmod(0o644)
-            if args.bootstrap:
-                stage.chmod(0o755)
-                stage.rename(output)
-            else:
-                publish(output, stage, names)
+            publish(output, stage, names)
+            write_index(output)
             print(f'Published {len(names)} packages to {output}')
 
 

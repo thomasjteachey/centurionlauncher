@@ -1,7 +1,9 @@
 # Independent Remastered patches
 
 Launcher 1.2.39 checks each game package in `/downloads/mados/patches/` when
-it refreshes status and again before Play. The first update checks the player's
+it refreshes status and again before Play. From 1.2.41 it reads all package
+versions from one file, `versions.json`, instead of one `.version` per
+package; the publisher keeps writing both, so older launchers still work. The first update checks the player's
 installed files against the published hashes and reuses matches. Later
 updates check the package versions and fetch changed ZIPs. Force Update
 rechecks every installed file. Launcher self-update still uses
@@ -24,7 +26,8 @@ python3 ~/wow/tools/mados-release/publish-mados-patch.py \
 
 Add `--check-only` for a dry run. The publisher checks stock UI overrides,
 MPQ tables and CharBaseInfo, packages each edited MPQ, writes its checksums
-and increments its version last. Each ZIP has a sibling `.sha256` file with
+and increments its version last, then rewrites `versions.json`.
+`--reindex` rewrites only `versions.json`. Each ZIP has a sibling `.sha256` file with
 the package version, then one line each for the ZIP and every installed file.
 Each line contains the SHA-256 digest, byte count and relative path separated
 by spaces. The launcher checks these records and the ZIP entries against
@@ -48,10 +51,7 @@ root of the launcher ZIP. Use the activation gate on the downloads server.
 
 ```sh
 python3 ~/wow/tools/mados-release/activate-mados-release.py \
-  --previous "$old" --release "$new" --launcher-zip "$zip" \
-  --launcher-sha256 "$sha256" --mpq-reader ~/itemforge/app/mpqpy/mpqread.py
+  --previous "$old" --release "$new" --launcher-zip "$zip" --launcher-sha256 "$sha256"
 ```
 
 Leave the old versioned feeds in place for clients that have yet to upgrade.
-The publisher's `--bootstrap` option is only for importing a verified old
-feed into a new, empty patch directory.

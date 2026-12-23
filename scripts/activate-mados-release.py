@@ -2,7 +2,6 @@
 
 from argparse import ArgumentParser
 import fcntl
-from hashlib import sha256
 import os
 from pathlib import Path
 import re
@@ -10,19 +9,11 @@ import shutil
 from tempfile import mkdtemp
 from zipfile import ZipFile
 
-from mados_archive_check import check_packages, configure_parser
-
-
-def digest(path):
-    result = sha256()
-    with path.open('rb') as stream:
-        for chunk in iter(lambda: stream.read(1 << 20), b''):
-            result.update(chunk)
-    return result.hexdigest()
+from mados_archive_check import check_packages, configure_parser, sha256_file
 
 
 def verify(path, expected):
-    if digest(path) != expected:
+    if sha256_file(path) != expected:
         raise ValueError(f'SHA-256 mismatch for {path}')
 
 
