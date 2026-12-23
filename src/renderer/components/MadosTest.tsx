@@ -43,12 +43,12 @@ const MadosTest = ({ clientDir }: { clientDir?: string }) => {
 	const available = launcherUpdate || gameUpdate;
 	const updateLabel = launcherUpdate ? 'Update Launcher' : 'Update Game';
 	const busy = launch.isLoading || update.isLoading || launcherInstall.isLoading;
-	const buttonLabel = launcherInstall.isLoading ? 'Updating Launcherâ€¦' :
-		update.isLoading ? 'Updating Gameâ€¦' :
-		launch.isLoading ? 'Startingâ€¦' :
+	const buttonLabel = launcherInstall.isLoading ? 'Updating Launcher\u2026' :
+		update.isLoading ? 'Updating Game\u2026' :
+		launch.isLoading ? 'Starting\u2026' :
 		available ? updateLabel :
 		canPlay ? 'Play' :
-		checking ? 'Checking for updatesâ€¦' : undefined;
+		checking ? 'Checking for updates\u2026' : undefined;
 	const error = launcherInstall.error?.message ?? update.error?.message ?? launch.error?.message ?? status.error?.message;
 	const showProgress = isMadosRelease && update.isLoading;
 	const progressLabel = showProgress ? progress.data?.phase ?? 'Preparing game update' : undefined;
