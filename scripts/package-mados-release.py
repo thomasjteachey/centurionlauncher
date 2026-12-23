@@ -1,11 +1,8 @@
-"""Assemble an immutable Mados update feed from the verified client, without user data."""
+"""Create runtime.zip and extras.zip for independent publication with publish-mados-patch.py."""
 from argparse import ArgumentParser
-from hashlib import file_digest
-import json
 import os
 from pathlib import Path
 import re
-import shutil
 from zipfile import ZipFile, ZIP_DEFLATED
 
 CRT = ('msvcp140.dll', 'msvcp140_atomic_wait.dll', 'vcruntime140.dll', 'vcruntime140_1.dll')
@@ -13,21 +10,17 @@ NATIVE_UI = 'Data/patch-R.MPQ'
 RUNTIME_DIRS = ('Cameras', 'CataWater', 'DLSS', 'forever_data', 'FSR', 'LICENSES', 'Vulkan/lumen', 'Vulkan/optim-cata',
                 'Vulkan/seyris', 'Vulkan/shaders')
 RUNTIME_FILES = ('WowClient64.exe', 'XvidDecoder.dll', 'Vulkan/Vulkan.cfg')
-ARCHIVE_DIRS = ('Data', 'CenturionOptions/ModelProfiles')
 MANAGED_ADDON = 'Interface/AddOns/CENTURION_GMMinimapLayout'
 MANAGED_ADDON_FILES = ('MinimapLayout.lua', 'CENTURION_GMMinimapLayout.toc')
-ALT_WORLD = 'CenturionOptions/DisabledGraphics/Data/patch-Y.MPQ'
-# Mados mounts the model profile in the patch-Z slot, parks Alt World,
-# and no longer ships the HD Interface archive.
-OMIT = {'data/patch-z.mpq', 'data/patch-y.mpq', 'data/patch-l.mpq'}
 
 
-def record(name, file):
-    if file.is_symlink() or file.is_junction():
-        raise ValueError(f'Unexpected linked file: {name}')
-    with file.open('rb') as stream:
-        sha = file_digest(stream, 'sha256').hexdigest()
-    return {'path': name, 'size': file.stat().st_size, 'sha256': sha}
+def package(path, files):
+    with ZipFile(path, 'x', ZIP_DEFLATED, compresslevel=5, allowZip64=True) as archive:
+        for name, file in sorted(files.items()):
+            if not file.is_file() or file.is_symlink() or file.is_junction():
+                raise ValueError(f'Missing or linked package file: {name}')
+            archive.write(file, name)
+    print(f'{path.name}: {len(files)} files, {path.stat().st_size:,} bytes', flush=True)
 
 
 def walk(root):
@@ -49,14 +42,9 @@ def walk(root):
 def main():
     parser = ArgumentParser(description=__doc__)
     parser.add_argument('--client', type=Path, required=True)
-    parser.add_argument('--alt-world', type=Path, required=True,
-                        help='Original Alt World MPQ prepared for the current client lighting')
     parser.add_argument('--crt', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
-    parser.add_argument('--version', required=True)
     args = parser.parse_args()
-    if not re.fullmatch(r'\d+\.\d+\.\d+', args.version):
-        raise ValueError('Use a dotted release version')
     client = args.client.resolve(strict=True)
     if not (client / 'CenturionOptions/LiveGraphics.enabled').is_file():
         raise ValueError('This client does not have the verified in-game pack build')
@@ -64,65 +52,29 @@ def main():
         raise ValueError('The native Centurion UI media archive is missing')
     if b'Centurion/SavedVariables.lua' not in (client / 'WowClient64.exe').read_bytes():
         raise ValueError('The game executable does not contain the native Centurion UI')
-    # The test client can have a different terrain experiment parked in the same slot.
-    alt_world = record(ALT_WORLD, args.alt_world)
     output = args.output.absolute()
-    objects = output / 'assets'
-    objects.mkdir(parents=True, exist_ok=False)
-    archives = [alt_world]
-    shutil.copyfile(args.alt_world, objects / (alt_world['sha256'] + '.bin'))
-    for directory in ARCHIVE_DIRS:
-        for file in sorted(walk(client / directory)):
-            name = file.relative_to(client).as_posix()
-            if file.suffix.lower() != '.mpq' or name.lower() in OMIT:
-                continue
-            entry = record(name, file)
-            destination = objects / (entry['sha256'] + '.bin')
-            if not destination.exists():
-                try:
-                    os.link(file, destination)
-                except OSError:
-                    shutil.copyfile(file, destination)
-            archives.append(entry)
-    for file in sorted(walk(client / 'doublejump')):
-        if file.suffix.lower() != '.djs':
-            continue
-        name = file.relative_to(client).as_posix()
-        entry = record(name, file)
-        destination = objects / (entry['sha256'] + '.bin')
-        if not destination.exists():
-            try:
-                os.link(file, destination)
-            except OSError:
-                shutil.copyfile(file, destination)
-        archives.append(entry)
-    # Send the add-on as individual assets so updates can reuse the runtime bundle.
+    output.mkdir(parents=True, exist_ok=True)
+    if any((output / name).exists() for name in ('runtime.zip', 'extras.zip')):
+        parser.error('Choose an output directory without existing package ZIPs')
+    extras = {file.relative_to(client).as_posix(): file for file in walk(client / 'doublejump')
+              if re.fullmatch(r'doublejump/[0-9]+\.djs', file.relative_to(client).as_posix())}
+    if not extras:
+        raise ValueError('Missing doublejump data')
+    # Use the tracked minimap add-on, never the player's copy.
     repo_assets = Path(__file__).resolve().parents[1] / 'mados'
     for basename in MANAGED_ADDON_FILES:
         name = f'{MANAGED_ADDON}/{basename}'
-        source = repo_assets / name
-        entry = record(name, source)
-        shutil.copyfile(source, objects / (entry['sha256'] + '.bin'))
-        archives.append(entry)
-    print(f'Prepared {len(archives)} individually reusable files', flush=True)
+        extras[name] = repo_assets / name
 
     runtime_paths = {name: client / name for name in RUNTIME_FILES}
     runtime_paths.update({name: args.crt / name for name in CRT})
     for folder in RUNTIME_DIRS:
         for file in walk(client / folder):
             runtime_paths[file.relative_to(client).as_posix()] = file
-    entries = []
-    archive = output / 'runtime.zip'
-    with ZipFile(archive, 'x', ZIP_DEFLATED, compresslevel=5, allowZip64=True) as packaged:
-        for name, file in sorted(runtime_paths.items()):
-            entries.append(record(name, file))
-            packaged.write(file, name)
-    bundle = record('runtime.zip', archive)
-    manifest = {'schema': 1, 'release': args.version, 'archives': archives, 'runtime': entries, 'bundle': bundle}
-    path = output / 'manifest.json'
-    path.write_text(json.dumps(manifest, ensure_ascii=True, separators=(',', ':')) + '\n', encoding='utf-8')
-    print(f'{len(entries)} runtime files in a {bundle["size"]:,}-byte bundle', flush=True)
-    print(f'Manifest SHA-256 {record("manifest.json", path)["sha256"]}', flush=True)
+    if 'forever_data/ar_world_light.txt' not in runtime_paths:
+        raise ValueError('Missing world lighting data')
+    package(output / 'runtime.zip', runtime_paths)
+    package(output / 'extras.zip', extras)
 
 
 if __name__ == '__main__':

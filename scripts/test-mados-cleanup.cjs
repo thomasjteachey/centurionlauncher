@@ -1,20 +1,9 @@
 const assert = require('node:assert/strict');
-const { createHash } = require('node:crypto');
 const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
-const esbuild = require('esbuild');
+const { loadInstaller, publish, downloads } = require('./mados-patch-fixture.cjs');
 
-const repo = path.resolve(__dirname, '..');
-const archives = [
-    'Data/common.MPQ', 'Data/enUS/locale-enUS.MPQ', 'Data/enUS/patch-enUS-A.MPQ',
-    ...['F', 'G', 'H', 'R', 'T', 'U', 'V'].map(letter => 'Data/patch-' + letter + '.MPQ'),
-    'CenturionOptions/DisabledGraphics/Data/patch-Y.MPQ',
-    ...['stock', 'original', 'players', 'all'].map(name => 'CenturionOptions/ModelProfiles/' + name + '.MPQ'),
-    'Interface/AddOns/CENTURION_GMMinimapLayout/CENTURION_GMMinimapLayout.toc'
-];
-const runtime = ['WowClient64.exe', 'XvidDecoder.dll', 'msvcp140.dll', 'msvcp140_atomic_wait.dll',
-    'vcruntime140.dll', 'vcruntime140_1.dll', 'forever_data/ar_world_light.txt'];
 const old = ['AnimSpeedFix.ini', 'AnimSpeedFix.log', 'Battle.net.dll', 'WoW.exe', 'Lumenveil/effect.ini'];
 const keep = ['WTF/Account/Test/SavedVariables/Custom.lua', 'Screenshots/family.jpg',
     'Interface/AddOns/PlayerAddon/PlayerAddon.toc', 'Vulkan/shaders/current.spv',
@@ -22,11 +11,7 @@ const keep = ['WTF/Account/Test/SavedVariables/Custom.lua', 'Screenshots/family.
 const stale = ['Interface/FrameXML/BuffFrame.lua', 'Interface/GlueXML/GlueXML.toc',
     'Data/enUS/patch-enUS-T.MPQ', 'Interface/AddOns/CENTURION_AbsorbBar/old.lua'];
 
-function entry(name) {
-    return {path: name, size: Buffer.byteLength(name), sha256: createHash('sha256').update(name).digest('hex')};
-}
-
-async function checkGraphicsDefaults(fixture, install) {
+async function checkGraphicsDefaults(fixture, {mpqPaths, runtime, extras, setArchives, migrateMados}) {
     const core = 'hd-textures,hd-creatures,hd-spells,hd-players';
     const six = core + ',forever-skyboxes,forever-weather';
     const active = 'CenturionOptions/ActiveTestPacks.txt';
@@ -37,6 +22,7 @@ async function checkGraphicsDefaults(fixture, install) {
     const customConfig = 'SET gxApi "vulkan"\r\nSET gxVSync "1"\r\n';
     const weather = 'Data/patch-J.MPQ';
     const skyboxes = 'CenturionOptions/DisabledGraphics/Data/patch-K.MPQ';
+    const archives = mpqPaths.filter(file => file !== weather && file !== skyboxes);
     const cases = [
         {name: 'fresh', expected: six},
         {name: 'legacy empty', legacy: [], config: legacyConfig, expected: six},
@@ -63,16 +49,14 @@ async function checkGraphicsDefaults(fixture, install) {
             await fs.mkdir(path.dirname(target), {recursive: true});
             await fs.writeFile(target, content);
         }
-        const files = [...archives, ...(c.optional ?? [weather, skyboxes])];
-        const manifest = {schema: 1, release: '1.2.36', archives: files.map(entry),
-            runtime: runtime.map(entry), bundle: entry('runtime.zip')};
-        for (const file of [...files, ...runtime]) await write(file);
+        await setArchives([...archives, ...(c.optional ?? [weather, skyboxes])]);
+        for (const file of [...mpqPaths, ...runtime, ...extras]) await write(file);
         if (c.legacy) await write('.launcher/settings.json', JSON.stringify({optionalPatches: c.legacy}));
         if (c.saved) await write(active, c.saved + '\n');
         if (c.config) await write(config, c.config);
         if (c.configured) await write(marker);
         if (c.migrated) await write('.launcher/mados-install.json', JSON.stringify({release: '1.2.35', complete: true}));
-        const update = force => install(root, manifest, () => {}, () => assert.fail('unexpected transfer'), force);
+        const update = force => migrateMados(root, () => {}, force);
         const read = () => fs.readFile(path.join(root, active), 'utf8');
         const readConfig = () => fs.readFile(path.join(root, config), 'utf8');
         await update(!!c.force);
@@ -86,7 +70,7 @@ async function checkGraphicsDefaults(fixture, install) {
             assert.equal(await readConfig(), 'SET gxApi "vulkan"\r\nSET gxVSync "0"\r\n');
             await write(config, customConfig);
             await write(active, 'none\n');
-            manifest.release = '1.2.37';
+            await publish('patch-J', [[weather, weather]], '1.00002');
             await update(false);
             assert.equal(await read(), 'none\n', 'upgrade preserves opt out');
             assert.equal(await readConfig(), customConfig, 'upgrade preserves VSync');
@@ -96,6 +80,8 @@ async function checkGraphicsDefaults(fixture, install) {
             assert.equal(await readConfig(), customConfig, 'Force Update preserves VSync');
         }
     }
+    assert.deepEqual(downloads, [], 'matching assets require no transfers');
+    await setArchives();
     console.log('Verified initial VSync and graphics packs, legacy migration, optional archives and saved choices on update and repair.');
 }
 
@@ -108,35 +94,19 @@ async function run() {
         await fs.writeFile(target, data);
     };
     try {
-        const installer = path.join(fixture, 'installer.cjs');
-        await esbuild.build({
-            absWorkingDir: repo, entryPoints: ['src/main/modules/madosRelease.ts'], outfile: installer,
-            bundle: true, platform: 'node', format: 'cjs', tsconfig: 'tsconfig.node.json',
-            define: {__MADOS_RELEASE__: '{}'},
-            plugins: [{name: 'fixture-logger', setup(build) {
-                build.onResolve({filter: /^yauzl-promise$/}, () => ({path: require.resolve('yauzl-promise'), external: true}));
-                build.onResolve({filter: /(?:modules\/|^\.\/)logger$/}, () => ({path: 'logger', namespace: 'fixture'}));
-                build.onLoad({filter: /.*/, namespace: 'fixture'}, () => ({contents: 'export default {log(){}};'}));
-            }}]
-        });
-        const {installMadosManifest, retireLegacyClientFiles} = require(installer);
-        const manifest = {schema: 1, release: '1.2.31', archives: archives.map(entry),
-            runtime: runtime.map(entry), bundle: entry('runtime.zip')};
-        for (const name of [...archives, ...runtime, ...keep, ...old, ...stale]) await write(name);
+        const installer = await loadInstaller(fixture);
+        const {mpqPaths, runtime, extras, migrateMados, retireLegacyClientFiles} = installer;
+        await checkGraphicsDefaults(fixture, installer);
+        for (const name of [...mpqPaths, ...runtime, ...extras, ...keep, ...old, ...stale]) await write(name);
         await write('.launcher/mados-install.json', JSON.stringify({release: '1.2.26', complete: true, nativeUiMigrated: true}));
-        await checkGraphicsDefaults(fixture, installMadosManifest);
         const patch = 'Data/enUS/patch-enUS-A.MPQ';
         await write(patch, 'X'.repeat(patch.length));
-        const repaired = [];
-        await installMadosManifest(client, manifest, () => {}, async (file, target) => {
-            repaired.push(file.path);
-            await fs.writeFile(target, file.path);
-        });
-        assert.deepEqual(repaired, [patch]);
+        await migrateMados(client, () => {});
+        assert.deepEqual(downloads, ['patch-enUS-A.zip']);
         for (const name of [...old, ...stale]) {
             await assert.rejects(fs.stat(path.join(client, name)), {code: 'ENOENT'}, name);
         }
-        for (const name of [...archives, ...runtime, ...keep]) {
+        for (const name of [...mpqPaths, ...runtime, ...extras, ...keep]) {
             assert.equal(await fs.readFile(path.join(client, name), 'utf8'), name, name);
         }
         const backup = path.join(client, '.launcher', 'retired-client');

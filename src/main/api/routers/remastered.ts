@@ -14,7 +14,7 @@ import {
 	REALMS
 } from '~common/constants';
 import { getMainWindow } from '~main/index';
-import { migrateMados, readInstallState, retireLegacyClientFiles, retireNativeUiAddons, retireLooseUi, retireBattlefieldMinimapOverride, type ReleaseProgress } from '~main/modules/madosRelease';
+import { hasMadosPatchUpdate, migrateMados, readInstallState, retireLegacyClientFiles, retireNativeUiAddons, retireLooseUi, retireBattlefieldMinimapOverride, type ReleaseProgress } from '~main/modules/madosRelease';
 import { isGameRunning, trackGameProcess } from '~main/modules/updater';
 import Preferences from '~main/modules/preferences';
 import { hasMadosUpdate, installMadosUpdate, stageMadosUpdate } from '~main/modules/madosUpdate';
@@ -26,7 +26,6 @@ const run = promisify(execFile);
 const isTestPack = (key: string) => key === 'hd-players' || !!FileMap[key]?.optional;
 const launchScript = 'Launch-Azeroth-Remastered.ps1';
 const liveGraphicsMarker = join('CenturionOptions', 'LiveGraphics.enabled');
-declare const __MADOS_RELEASE__: { version: string };
 
 let capabilities: Promise<boolean> | undefined;
 const canRenderMados = () => {
@@ -274,13 +273,8 @@ let installation: ReleaseProgress | undefined;
 
 const getReleaseStatus = async (dir: string) => {
 	const installed = await readInstallState(dir);
-	const needed = [
-		'WowClient64.exe', 'XvidDecoder.dll', 'msvcp140.dll', 'msvcp140_atomic_wait.dll',
-		'vcruntime140.dll', 'vcruntime140_1.dll', liveGraphicsMarker
-	];
-	if (installed?.complete && installed.release === __MADOS_RELEASE__.version &&
-		(await Promise.all(needed.map(file => fs.pathExists(join(dir, file))))).every(Boolean)) return 'play';
-	if (installed && !installed.complete) return 'update';
+	if (installed?.complete) return (await hasMadosPatchUpdate(dir, installed)) ? 'update' : 'play';
+	if (installed) return 'update';
 	if (!(await canRenderMados()) || await configuredLocale(dir) !== 'enus') {
 		return (await fs.pathExists(join(dir, 'WoW.exe'))) ? 'legacy' : 'unsupported';
 	}
