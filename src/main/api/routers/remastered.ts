@@ -18,6 +18,7 @@ import { hasMadosPatchUpdate, migrateMados, readInstallState, retireLegacyClient
 import { isGameRunning, trackGameProcess } from '~main/modules/updater';
 import Preferences from '~main/modules/preferences';
 import { hasMadosUpdate, installMadosUpdate, stageMadosUpdate } from '~main/modules/madosUpdate';
+import { installDownlevelRuntime } from '~main/modules/downlevelRuntime';
 import { isMadosLauncher, isMadosRelease } from '~common/launcherMode';
 
 import { createTRPCRouter, publicProcedure } from '../trpc';
@@ -190,6 +191,7 @@ const launchTestClient = async (getDirectory: () => Promise<string>, packs?: str
 			await retireNativeUiAddons(dir);
 			await retireLooseUi(dir);
 			await retireBattlefieldMinimapOverride(dir);
+			await installDownlevelRuntime(dir);
 			delete env.WXL_VK_RECORD_SPLIT;
 			delete env.WXL_VK_MIP_BIAS;
 			env.WXL_VK_STATS = '0';

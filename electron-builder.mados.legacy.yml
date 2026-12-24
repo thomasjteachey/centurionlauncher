@@ -1,0 +1,26 @@
+# The Mados release launcher for Windows 7, 8 and 8.1 (Electron 22, 'legacy'
+# update channel). Built only by scripts/build-legacy.ps1, which takes the
+# version from electron-builder.mados.release.yml and fills
+# release-tools/downlevel. Keep the rest in step with that file.
+appId: com.centurionpvp.launcher
+productName: Centurion
+directories:
+  buildResources: build
+  output: dist-mados-legacy
+extraMetadata:
+  main: out-mados-release/main/index.js
+files:
+  - out-mados-release/**/*
+extraResources:
+  - from: release-tools/mados-vulkan-probe.exe
+    to: mados-vulkan-probe.exe
+  - from: release-tools/downlevel
+    to: downlevel
+npmRebuild: false
+electronLanguages: en
+win:
+  executableName: CenturionLauncher
+  artifactName: CenturionLauncher.${ext}
+  target:
+    - portable
+publish: null
