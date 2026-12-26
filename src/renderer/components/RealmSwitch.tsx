@@ -5,15 +5,23 @@ import { ChevronDown } from 'lucide-react';
 import {
 	DEFAULT_REALM_ID,
 	isRetiredRealm,
-	PUBLIC_REALM_IDS,
 	REALMS,
 	type RealmId
 } from '~common/constants';
 import { type UpdaterStatus } from '~main/types';
-import { isLocalTestLauncher as remasteredTest } from '~common/launcherMode';
+import { isLocalTestLauncher as remasteredTest, publicRealmIds } from '~common/launcherMode';
 import { api } from '~renderer/utils/api';
 
-const RealmSwitch = () => {
+type Props = {
+	/** Locks the choice while the caller is busy (an update or a starting game). */
+	disabled?: boolean;
+	/** Opens the list above the button, for a switch near the bottom of the window. */
+	dropUp?: boolean;
+	/** Renders nothing while there is only one realm to choose. */
+	hideWhenSingle?: boolean;
+};
+
+const RealmSwitch = ({ disabled = false, dropUp = false, hideWhenSingle = false }: Props) => {
 	const { data: pref } = api.preferences.get.useQuery();
 	const setPref = api.preferences.set.useMutation();
 
@@ -34,14 +42,14 @@ const RealmSwitch = () => {
 		updaterState === 'verifying' || updaterState === 'updating';
 	const isMutating =
 		setPref.isLoading || invalidate.isLoading || verify.isLoading;
-	const isLoading = isUpdaterBusy || isMutating;
+	const isLoading = disabled || isUpdaterBusy || isMutating;
 
 	const availableRealmEntries: [RealmId, (typeof REALMS)[RealmId]][] =
 		pref?.isDev
 			? (Object.entries(REALMS) as [RealmId, (typeof REALMS)[RealmId]][]).filter(
 					([id]) => !isRetiredRealm(id)
 				)
-			: PUBLIC_REALM_IDS.map(id => [id, REALMS[id]]);
+			: publicRealmIds.map(id => [id, REALMS[id]]);
 
 	const selectedRealm =
 		pref?.selectedRealm &&
@@ -81,6 +89,8 @@ const RealmSwitch = () => {
 	}, [open]);
 
 	const selectedLabel = REALMS[selectedRealm]?.label ?? 'Select a realm';
+
+	if (hideWhenSingle && availableRealmEntries.length < 2) return null;
 
 	return (
 		<>
@@ -131,7 +141,10 @@ const RealmSwitch = () => {
 					{open && (
 						<ul
 							role="listbox"
-							className="absolute left-0 right-0 top-full z-50 mt-1 max-h-60 overflow-y-auto rounded border border-border bg-dark py-1"
+							className={cls(
+								'absolute left-0 right-0 z-50 max-h-60 overflow-y-auto rounded border border-border bg-dark py-1',
+								dropUp ? 'bottom-full mb-1' : 'top-full mt-1'
+							)}
 						>
 							{availableRealmEntries.map(([id, meta]) => (
 								<li key={id} role="option" aria-selected={id === selectedRealm}>

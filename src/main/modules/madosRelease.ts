@@ -439,6 +439,41 @@ async function retireExtraPatches(paths: InstallPaths, kept: Set<string>) {
 	}
 }
 
+// A realm's own game data goes in the first patch slot after the letters. The
+// client mounts Data\patch-?.MPQ for any single character, in case-insensitive
+// order with later slots outranking earlier ones, and '{' follows 'z': there
+// the archive replaces the Centurion files of the same name and nothing else.
+const realmSlot = 'Data/patch-{.MPQ';
+
+/**
+ * Loads a realm's data pack (a package parked outside Data, see mpqPaths) into
+ * the client, or takes the last one out when the realm has none. Runs before
+ * every start: the pack replaces spell and talent data, so no other realm may
+ * be played with it loaded.
+ */
+export async function syncRealmPack(root: string, pack?: string) {
+	const paths = new InstallPaths(await fs.realpath(root));
+	const slot = await paths.inspect(realmSlot, true);
+	if (pack === undefined) {
+		if (slot.info) await safeUnlink(slot.path);
+		return;
+	}
+	const source = mpqPackages.get(pack);
+	if (!source) throw new Error('Unknown realm data pack: ' + pack + '.');
+	const parked = await paths.inspect(source, true);
+	if (!parked.info) throw new Error('The game data for this realm is missing. Use Force Update, then Play.');
+	// A copy keeps the source's size and modification time, and an updated
+	// package gets a new time when it is installed.
+	if (slot.info?.size === parked.info.size && slot.info.mtimeNs === parked.info.mtimeNs) return;
+	const staged = `${slot.path}.${randomUUID()}.tmp`;
+	try {
+		await fs.copyFile(parked.path, staged);
+		await fs.rename(staged, slot.path);
+	} finally {
+		await safeUnlink(staged);
+	}
+}
+
 async function retireOldFiles(paths: InstallPaths, kept: Set<string>) {
 	await retireLegacyClientFiles(paths.root);
 	await retireLooseUi(paths.root);

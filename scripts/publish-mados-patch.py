@@ -2,6 +2,9 @@
 
 Usage: --mpq /tmp/patch-enUS-A.MPQ (repeatable), --runtime /tmp/runtime.zip, --extras /tmp/extras.zip
 --reindex only rewrites versions.json from the published .version files.
+--create CenturionOptions/Realms/eternity.MPQ with one --mpq publishes a package for the first
+time, installed at that path. Publish it before releasing the launcher that names it: a launcher
+stops at a package missing from versions.json, and older launchers ignore packages they do not know.
 """
 import argparse
 import fcntl
@@ -18,7 +21,7 @@ from mados_archive_check import (PACKAGE_VERSION, REALM_PATCH, STOCK_UI_ARCHIVES
 
 
 DEFAULT_OUTPUT = Path('/var/www/html/downloads/mados/patches')
-MPQ_PATH = r'(?:Data/(?:enUS/)?|CenturionOptions/(?:ModelProfiles|DisabledGraphics/Data)/)[\w-]+\.MPQ'
+MPQ_PATH = r'(?:Data/(?:enUS/)?|CenturionOptions/(?:ModelProfiles|DisabledGraphics/Data|Realms)/)[\w-]+\.MPQ'
 MINIMAP_FILES = {'Interface/AddOns/CENTURION_GMMinimapLayout/' + name
                  for name in ('MinimapLayout.lua', 'CENTURION_GMMinimapLayout.toc')}
 RUNTIME_ROOT = {'WowClient64.exe', 'XvidDecoder.dll', 'msvcp140.dll', 'msvcp140_atomic_wait.dll',
@@ -127,8 +130,15 @@ def updates(args, stage):
     mpqs = {}
     for file in args.mpq:
         require(re.fullmatch(r'[\w-]+\.MPQ', file.name, re.I), f'Invalid MPQ name: {file}')
-        _, records = read_current(args.output, file.stem)
-        path = installed_mpq(file.stem, records)
+        if args.create:
+            path = args.create
+            require(re.fullmatch(MPQ_PATH, path, re.I) and Path(path).stem == file.stem,
+                    f'--create must be the installed path of {file.name}')
+            require(not any((args.output / (file.stem + suffix)).exists() for suffix in ('.version', '.sha256', '.zip')),
+                    f'{file.stem} is already published; drop --create')
+        else:
+            _, records = read_current(args.output, file.stem)
+            path = installed_mpq(file.stem, records)
         require(path not in mpqs, f'Repeated package: {path}')
         # Check and package one private snapshot, even if the source is edited in parallel.
         copy = stage.parent / Path(path).name
@@ -170,12 +180,19 @@ def publish(output, stage, names):
             for name in names:
                 target = output / (name + suffix)
                 backup = stage.parent / target.name
-                os.link(target, backup)
+                # A package published for the first time has nothing to keep.
+                if target.exists():
+                    os.link(target, backup)
+                else:
+                    backup = None
                 os.replace(stage / target.name, target)
                 replaced.append((backup, target))
     except BaseException:
         for backup, target in reversed(replaced):
-            os.replace(backup, target)
+            if backup:
+                os.replace(backup, target)
+            else:
+                target.unlink()
         raise
 
 
@@ -185,12 +202,16 @@ def main():
     parser.add_argument('--mpq', action='append', type=Path, default=[])
     parser.add_argument('--runtime', type=Path, help='Complete replacement runtime ZIP')
     parser.add_argument('--extras', type=Path, help='Complete replacement doublejump and minimap ZIP')
+    parser.add_argument('--create', metavar='INSTALLED_PATH',
+                        help='First publication of the one --mpq given, installed at this path')
     parser.add_argument('--check-only', action='store_true')
     parser.add_argument('--reindex', action='store_true', help='Only rewrite versions.json')
     configure_parser(parser)
     args = parser.parse_args()
     if not (args.reindex or args.mpq or args.runtime or args.extras):
         parser.error('Choose --reindex or any of --mpq, --runtime and --extras')
+    if args.create and (len(args.mpq) != 1 or args.runtime or args.extras):
+        parser.error('--create takes exactly one --mpq and nothing else')
     output = args.output.absolute()
     require(not output.is_symlink(), 'Refusing a linked output directory')
     with (output.parent / '.launcher-publish.lock').open('a') as lock:
@@ -204,7 +225,7 @@ def main():
             stage.mkdir()
             names = []
             for name, rows in updates(args, stage):
-                version = next_version(read_current(output, name)[0])
+                version = '1.00001' if args.create else next_version(read_current(output, name)[0])
                 package = describe(stage / (name + '.zip'))
                 (stage / (name + '.sha256')).write_bytes(('\n'.join([version, package, *rows]) + '\n').encode('ascii'))
                 (stage / (name + '.version')).write_bytes(version.encode('ascii'))

@@ -8,15 +8,14 @@ import {
 	DEFAULT_LAUNCHER_UPDATE_URL,
 	DEFAULT_REALM_ID,
 	DEFAULT_REALMLIST,
-	isRetiredRealm,
-	PUBLIC_REALM_IDS
+	isRetiredRealm
 } from '~common/constants';
 import {
 	PreferencesSchema,
 	type PreferencesSchema as PreferencesData
 } from '~common/schemas';
 import { omit } from '~common/utils';
-import { isLocalTestLauncher, isMadosLauncher, isMadosRelease, localTestTitle } from '~common/launcherMode';
+import { isLocalTestLauncher, isMadosLauncher, isMadosRelease, localTestTitle, publicRealmIds } from '~common/launcherMode';
 
 import { getCompatibilityRuntime } from './compatibility';
 
@@ -49,7 +48,7 @@ const migrateLegacyDefaults = (
 const enforceRealmVisibility = (prefs: PreferencesData): PreferencesData =>
 	!isRetiredRealm(prefs.selectedRealm) &&
 	(prefs.isDev ||
-		(PUBLIC_REALM_IDS as readonly string[]).includes(prefs.selectedRealm))
+		publicRealmIds.includes(prefs.selectedRealm))
 		? prefs
 		: { ...prefs, selectedRealm: DEFAULT_REALM_ID };
 

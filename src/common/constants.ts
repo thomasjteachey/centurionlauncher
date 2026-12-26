@@ -9,14 +9,16 @@ export const REALM_IDS = [
 	'barracks_plus',
 	'centurion',
 	'centurion_dev',
+	'eternity',
 	'trinityworld',
 	'townsendboys'
 ] as const;
 export type RealmId = (typeof REALM_IDS)[number];
 
 // Everything not listed here (centurion_dev included) only shows up, and can
-// only stay selected, while the launcher is in dev mode.
-export const PUBLIC_REALM_IDS = ['centurion'] as const satisfies readonly RealmId[];
+// only stay selected, while the launcher is in dev mode. A realm with a
+// madosPack is offered by the Mados launcher only (launcherMode.publicRealmIds).
+export const PUBLIC_REALM_IDS = ['centurion', 'eternity'] as const satisfies readonly RealmId[];
 
 // Legionnaire+ and Barracks+ merged into Centurion on 2026-09-17 and left the
 // realmlist. They stay in REALM_IDS so a saved preference naming them still
@@ -54,6 +56,13 @@ const BUILD_12342: BuildInfo = {
 	number: 12342
 };
 
+// Eternity's own build: the login server keeps Centurion clients off it and
+// the other way round. The Mados client takes it from the realm's data pack.
+const BUILD_12343: BuildInfo = {
+	string: '12343',
+	number: 12343
+};
+
 export const REALMS: Record<
 	RealmId,
 	{
@@ -61,6 +70,13 @@ export const REALMS: Record<
 		realmName: string;
 		build: BuildInfo;
 		realmlistType: 'trinitycore' | 'azerothcore';
+		/**
+		 * The Mados package (madosPatches.mpqPaths) holding this realm's own game
+		 * data. The launcher loads it into the client only while the realm is
+		 * selected (madosRelease.syncRealmPack), so the 3.3.5 client and the
+		 * legacy launcher cannot play the realm.
+		 */
+		madosPack?: string;
 	}
 > = {
 	legionnaire_plus: {
@@ -100,6 +116,16 @@ export const REALMS: Record<
 		realmName: 'CenturionDev',
 		build: BUILD_12342,
 		realmlistType: 'trinitycore'
+	},
+	// The Forever ruleset realm (realmlist id 9): Forever's talents, class spells
+	// and Warsong Gulch on Centurion's server. Its Spell, Talent and map files
+	// replace Centurion's, so they ship apart from the shared archives.
+	eternity: {
+		label: 'Eternity',
+		realmName: 'Eternity',
+		build: BUILD_12343,
+		realmlistType: 'trinitycore',
+		madosPack: 'eternity'
 	},
 	trinityworld: {
 		label: 'TRINITYWORLD',

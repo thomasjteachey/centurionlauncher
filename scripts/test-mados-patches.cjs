@@ -8,7 +8,7 @@ const { loadInstaller, publish, files, downloads } = require('./mados-patch-fixt
 async function run() {
     const fixture = await fs.mkdtemp(path.join(os.tmpdir(), 'centurion-patches-'));
     try {
-        const { mpqPaths, runtime, extras, hasMadosPatchUpdate, migrateMados } = await loadInstaller(fixture);
+        const { mpqPaths, runtime, extras, hasMadosPatchUpdate, migrateMados, syncRealmPack } = await loadInstaller(fixture);
         const root = path.join(fixture, 'client');
         const write = async (file, data) => {
             const target = path.join(root, file);
@@ -64,7 +64,33 @@ async function run() {
         assert.deepEqual(downloads, ['runtime.zip']);
         assert.equal(await read('WowClient64.exe'), 'new runtime');
         assert.equal(await pending(), false);
-        console.log('Verified migration, independent MPQ and runtime updates, unchanged files, corrupt downloads and retry.');
+
+        // A realm's data pack is loaded only while that realm is selected.
+        const parked = 'CenturionOptions/Realms/eternity.MPQ';
+        const slot = 'Data/patch-{.MPQ';
+        const slotInfo = () => fs.stat(path.join(root, slot), {bigint: true});
+        assert.ok(mpqPaths.includes(parked));
+        await syncRealmPack(root);
+        await assert.rejects(slotInfo(), {code: 'ENOENT'});
+        await syncRealmPack(root, 'eternity');
+        assert.equal(await read(slot), parked);
+        const loaded = await slotInfo();
+        await syncRealmPack(root, 'eternity');
+        assert.equal((await slotInfo()).ino, loaded.ino, 'an unchanged pack is not copied again');
+        await new Promise(resolve => setTimeout(resolve, 20));
+        await publish('eternity', [[parked, 'new realm data']], '1.00002');
+        await update();
+        assert.equal(await read(slot), parked, 'an update leaves the loaded copy for the next start');
+        assert.equal(await pending(), false, 'the loaded copy is not a package file');
+        await syncRealmPack(root, 'eternity');
+        assert.equal(await read(slot), 'new realm data');
+        await syncRealmPack(root);
+        await assert.rejects(slotInfo(), {code: 'ENOENT'});
+        assert.equal(await read(parked), 'new realm data');
+        await fs.unlink(path.join(root, parked));
+        await assert.rejects(syncRealmPack(root, 'eternity'), /Force Update/);
+        await assert.rejects(syncRealmPack(root, 'nowhere'), /Unknown realm data pack/);
+        console.log('Verified migration, independent MPQ and runtime updates, unchanged files, corrupt downloads, retry and realm data packs.');
     } finally {
         await fs.rm(fixture, {recursive: true, force: true});
     }

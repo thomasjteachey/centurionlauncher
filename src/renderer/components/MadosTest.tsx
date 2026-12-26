@@ -2,6 +2,7 @@ import { ArrowDownToLine, Play } from 'lucide-react';
 import { useState } from 'react';
 
 import { api } from '~renderer/utils/api';
+import RealmSwitch from './RealmSwitch';
 import { isMadosRelease } from '~common/launcherMode';
 
 const MadosTest = ({ clientDir }: { clientDir?: string }) => {
@@ -63,6 +64,11 @@ const MadosTest = ({ clientDir }: { clientDir?: string }) => {
 
 	return (
 		<main className="flex grow flex-col justify-end gap-3 pb-2">
+			{isMadosRelease && (
+				<div className="flex select-none flex-col gap-2">
+					<RealmSwitch disabled={busy} dropUp hideWhenSingle />
+				</div>
+			)}
 			<p role="status" className={error ? 'text-secondary' : 'text-textDark'}>
 				{message}
 				{!error && progressPercent !== undefined && <span aria-hidden="true"> ({progressPercent}%)</span>}
