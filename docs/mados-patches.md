@@ -5,8 +5,11 @@ it refreshes status and again before Play. From 1.2.41 it reads all package
 versions from one file, `versions.json`, instead of one `.version` per
 package; the publisher keeps writing both, so older launchers still work. The first update checks the player's
 installed files against the published hashes and reuses matches. Later
-updates check the package versions and fetch changed ZIPs. Force Update
-rechecks every installed file. Launcher self-update still uses
+updates check the package versions and fetch changed ZIPs. The realm dropdown
+controls which packages are required for Play, Update Game and Force Update.
+Centurion uses the shared files. Eternity also needs `eternity` and
+`eternity-world`. Switching back to Centurion leaves those packs cached at
+their installed versions until Eternity is selected again. Launcher self-update still uses
 `centurionlauncher.version` and `centurionlauncher.zip`.
 
 ## Publish a game change
@@ -42,8 +45,9 @@ Game package updates do not change the launcher version.
 
 ## Change the launcher
 
-Edit `src/main/modules/madosPatches.ts` when adding a new package name or
-changing an installation path. Test the installer with
+List realm-specific MPQs in `REALMS[id].madosPacks` in `src/common/constants.ts`.
+The installer stores them under `CenturionOptions/Realms/`. Edit
+`src/main/modules/madosPatches.ts` for shared packages or installation paths. Test the installer with
 `node scripts/test-mados-patches.cjs` and `node scripts/test-mados-cleanup.cjs`.
 The Mados launcher uses `electron-builder.mados.release.yml` for its own
 version. Package the portable executable as `CenturionLauncher.exe` at the

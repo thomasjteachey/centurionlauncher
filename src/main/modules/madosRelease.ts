@@ -7,13 +7,13 @@ import { pipeline } from 'node:stream/promises';
 import fs from 'fs-extra';
 import yauzl from 'yauzl-promise';
 
-import { activeRemasteredPacks, FileMap } from '~common/constants';
+import { activeRemasteredPacks, FileMap, type RealmId } from '~common/constants';
 
 import resumableFetch from './resumableFetch';
 import { RETIRED_DLL_SHA256, RETIRED_PATCHES } from './retiredPatchFiles';
 import { migrateAddonSaves } from './retiredAddons';
 import {
-	minimapFiles, mpqPackages, mpqPaths, patchUrl, patchVersions, readPatch, runtimeRequired,
+	minimapFiles, mpqPackages, mpqPaths, patchUrl, patchVersions, readPatch, realmPackages, runtimeRequired,
 	type FileEntry, type GamePatch, type Versions
 } from './madosPatches';
 
@@ -206,10 +206,10 @@ async function changedPackages(root: string, installed: InstallState | undefined
 	return changed;
 }
 
-export async function hasMadosPatchUpdate(root: string, installed?: InstallState) {
+export async function hasMadosPatchUpdate(root: string, realm: RealmId, installed?: InstallState) {
 	const state = installed ?? await readInstallState(root);
 	if (!state?.complete || !state.versions || !(await fs.pathExists(join(root, markerName)))) return true;
-	return (await changedPackages(root, state, await patchVersions())).size !== 0;
+	return (await changedPackages(root, state, await patchVersions(realm))).size !== 0;
 }
 
 type Report = (progress: ReleaseProgress) => void;
@@ -563,9 +563,9 @@ async function finishInstall(paths: InstallPaths, kept: Set<string>, migrated: b
 	}
 }
 
-export async function migrateMados(root: string, report: Report, force = false) {
+export async function migrateMados(root: string, realm: RealmId, report: Report, force = false) {
 	report({ done: 0, total: 0, phase: 'Checking game patches' });
-	const versions = await patchVersions();
+	const versions = await patchVersions(realm);
 	const paths = new InstallPaths(await fs.realpath(root));
 	const receipt = await paths.file(stateName);
 	const state: InstallState | undefined = await readInstallState(paths.root);
@@ -579,9 +579,17 @@ export async function migrateMados(root: string, report: Report, force = false) 
 	const cache = fullCheck ? new Map<string, string>()
 		: parseVerificationCache(await readOptional(() => fs.readJson(cacheFile, { throws: false }), undefined));
 	const verified = new VerifiedFiles(cache);
-	// An interrupted update must be retried before Play. Keep the last completed versions
-	// until all ZIPs and their individual files have passed verification.
-	await writeText(receipt, JSON.stringify({ complete: false, migrated, versions: state?.versions }));
+	// An interrupted shared update blocks every realm. For a realm-only
+	// download, mark just those packs pending so other realms can still play.
+	const previous = { ...state?.versions };
+	let sharedComplete = !!state?.complete && changed.size > 0;
+	for (const name of changed) {
+		if (realmPackages.has(name)) delete previous[name];
+		else sharedComplete = false;
+	}
+	await writeText(receipt, JSON.stringify({
+		complete: sharedComplete, migrated, versions: previous, uiRepairVersion: state?.uiRepairVersion
+	} satisfies InstallState));
 	try {
 		for (const patch of patches) {
 			await installPatch(paths, patch, versions[patch.name], verified, caches, report);
@@ -601,5 +609,8 @@ export async function migrateMados(root: string, report: Report, force = false) 
 		await fs.remove(stage);
 	}
 	await verified.save(cacheFile, fullCheck);
-	await writeText(receipt, JSON.stringify({ versions, complete: true, uiRepairVersion: 1 } satisfies InstallState));
+	// Keep other realms at their last installed versions until selected.
+	await writeText(receipt, JSON.stringify({
+		versions: { ...previous, ...versions }, complete: true, uiRepairVersion: 1
+	} satisfies InstallState));
 }

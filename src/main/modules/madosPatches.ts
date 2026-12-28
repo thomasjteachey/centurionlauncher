@@ -1,12 +1,13 @@
 import { Agent } from 'node:https';
 import { posix } from 'node:path';
 
-import { DEFAULT_LAUNCHER_UPDATE_URL } from '~common/constants';
+import { DEFAULT_LAUNCHER_UPDATE_URL, REALMS, type RealmId } from '~common/constants';
 
 import updateFetch from './updateFetch';
 
 // The Remastered copies have different UI and graphics data from the legacy ZIPs.
 // Only the launcher determines where a package may write.
+export const realmPackages = new Set(Object.values(REALMS).flatMap(realm => realm.madosPacks ?? []));
 export const mpqPaths = [
 	...['common-2', 'common', 'expansion', 'lichking', 'patch', 'patch-2', 'patch-3',
 		...Array.from('4FGHJMNOQRTUVWX', letter => 'patch-' + letter)]
@@ -18,8 +19,7 @@ export const mpqPaths = [
 	...['K', 'Y'].map(letter => 'CenturionOptions/DisabledGraphics/Data/patch-' + letter + '.MPQ'),
 	// A realm's own game data (REALMS[id].madosPacks). The client does not read
 	// this folder: madosRelease.syncRealmPacks loads the selected realm's archives.
-	'CenturionOptions/Realms/eternity.MPQ',
-	'CenturionOptions/Realms/eternity-world.MPQ'
+	...Array.from(realmPackages, name => 'CenturionOptions/Realms/' + name + '.MPQ')
 ];
 
 export const mpqPackages = new Map(mpqPaths.map(path => [posix.basename(path, '.MPQ'), path]));
@@ -49,15 +49,18 @@ async function readPatchText(file: string, version?: string, maxBytes = 8 * 1024
 	return (await response.text()).trim();
 }
 
-const packageNames = () => [...mpqPackages.keys(), 'extras', 'runtime'];
-
-async function readVersions(): Promise<Versions> {
-	// versions.json is rewritten after every package it lists, so each version
-	// it names already has its ZIP and checksums. Packages this launcher does not
-	// know (added for newer launchers) are ignored.
-	const index: unknown = JSON.parse(await readPatchText('versions.json', undefined, 64 * 1024));
+// Share the index request, but select and validate packages separately for
+// each caller. The dropdown can change while a status check is in flight.
+let pending: Promise<unknown> | undefined;
+export async function patchVersions(realm: RealmId): Promise<Versions> {
+	pending ??= readPatchText('versions.json', undefined, 64 * 1024)
+		.then(text => JSON.parse(text))
+		.finally(() => { pending = undefined; });
+	const index = await pending;
+	const packs = REALMS[realm].madosPacks;
 	const versions: Versions = {};
-	for (const name of packageNames()) {
+	for (const name of [...mpqPackages.keys(), 'extras', 'runtime']) {
+		if (realmPackages.has(name) && !packs?.includes(name)) continue;
 		const version = (index as Partial<Versions>)?.[name];
 		if (typeof version !== 'string' || !/^\d+\.\d{5}$/.test(version)) {
 			throw new Error('Invalid patch version for ' + name + '.');
@@ -65,13 +68,6 @@ async function readVersions(): Promise<Versions> {
 		versions[name] = version;
 	}
 	return versions;
-}
-
-// A status refresh and a simultaneous Play check can share the same request.
-let pending: Promise<Versions> | undefined;
-export function patchVersions() {
-	pending ??= readVersions().finally(() => { pending = undefined; });
-	return pending;
 }
 
 function parseFile(line: string): FileEntry {

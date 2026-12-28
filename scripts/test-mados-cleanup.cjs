@@ -56,7 +56,7 @@ async function checkGraphicsDefaults(fixture, {mpqPaths, runtime, extras, setArc
         if (c.config) await write(config, c.config);
         if (c.configured) await write(marker);
         if (c.migrated) await write('.launcher/mados-install.json', JSON.stringify({release: '1.2.35', complete: true}));
-        const update = force => migrateMados(root, () => {}, force);
+        const update = force => migrateMados(root, 'centurion', () => {}, force);
         const read = () => fs.readFile(path.join(root, active), 'utf8');
         const readConfig = () => fs.readFile(path.join(root, config), 'utf8');
         await update(!!c.force);
@@ -101,7 +101,7 @@ async function run() {
         await write('.launcher/mados-install.json', JSON.stringify({release: '1.2.26', complete: true, nativeUiMigrated: true}));
         const patch = 'Data/enUS/patch-enUS-A.MPQ';
         await write(patch, 'X'.repeat(patch.length));
-        await migrateMados(client, () => {});
+        await migrateMados(client, 'centurion', () => {});
         assert.deepEqual(downloads, ['patch-enUS-A.zip']);
         for (const name of [...old, ...stale]) {
             await assert.rejects(fs.stat(path.join(client, name)), {code: 'ENOENT'}, name);

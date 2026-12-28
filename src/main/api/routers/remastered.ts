@@ -11,7 +11,9 @@ import {
 	DEFAULT_AZEROTHCORE_REALMLIST,
 	DEFAULT_REALMLIST,
 	FileMap,
-	REALMS
+	REALMS,
+	REALM_IDS,
+	type RealmId
 } from '~common/constants';
 import { getMainWindow } from '~main/index';
 import { hasMadosPatchUpdate, migrateMados, readInstallState, retireLegacyClientFiles, retireNativeUiAddons, retireLooseUi, retireBattlefieldMinimapOverride, syncRealmPacks, type ReleaseProgress } from '~main/modules/madosRelease';
@@ -160,13 +162,20 @@ let launching = false;
 let updating = false;
 let activeGame: ChildProcess | undefined;
 
-const launchTestClient = async (getDirectory: () => Promise<string>, packs?: string[], legacy = false) => {
+const launchTestClient = async (getDirectory: () => Promise<string>, packs?: string[]) => {
 	if (updating) throw new Error('Wait for the update to finish.');
 	if (launching || activeGame) throw new Error('The game is already running or starting.');
 	launching = true;
 	try {
 		const dir = await getDirectory();
 		const prefs = Preferences.data;
+		let legacy = false;
+		if (isMadosRelease) {
+			const status = await getReleaseStatus(dir, prefs.selectedRealm);
+			legacy = status === 'legacy';
+			if (status !== 'play' && !legacy) throw new Error('Complete the Mados update before playing.');
+			if (await isGameRunning()) throw new Error('World of Warcraft is already running.');
+		}
 		const env = { ...process.env };
 		delete env.PSModulePath;
 		if (!isMadosRelease) {
@@ -280,9 +289,9 @@ const changeMadosVersion = async <T>(action: (dir: string) => Promise<T>) => {
 
 let installation: ReleaseProgress | undefined;
 
-const getReleaseStatus = async (dir: string) => {
+const getReleaseStatus = async (dir: string, realm: RealmId) => {
 	const installed = await readInstallState(dir);
-	if (installed?.complete) return (await hasMadosPatchUpdate(dir, installed)) ? 'update' : 'play';
+	if (installed?.complete) return (await hasMadosPatchUpdate(dir, realm, installed)) ? 'update' : 'play';
 	if (installed) return 'update';
 	if (!(await canRenderMados()) || await configuredLocale(dir) !== 'enus') {
 		return (await fs.pathExists(join(dir, 'WoW.exe'))) ? 'legacy' : 'unsupported';
@@ -291,12 +300,15 @@ const getReleaseStatus = async (dir: string) => {
 };
 
 export const madosRouter = createTRPCRouter({
-	status: publicProcedure.input(z.string().optional()).query(async () => {
+	status: publicProcedure.input(z.object({
+		clientDir: z.string().optional(),
+		selectedRealm: z.enum(REALM_IDS)
+	})).query(async ({ input }) => {
 		if (!isMadosLauncher) return 'missing';
 		const dir = getMadosClientDir();
 		if (!dir || !(await isMadosClientDir(dir))) return 'missing';
 		const root = await fs.realpath(dir);
-		return isMadosRelease ? getReleaseStatus(root) :
+		return isMadosRelease ? getReleaseStatus(root, input.selectedRealm) :
 			(await hasMadosUpdate(root)) ? 'update' : 'play';
 	}),
 	progress: publicProcedure.query(() => installation),
@@ -307,21 +319,15 @@ export const madosRouter = createTRPCRouter({
 		})),
 	update: publicProcedure.input(z.object({ force: z.boolean() }).optional()).mutation(({ input }) => changeMadosVersion(async dir => {
 		if (!isMadosRelease) return installMadosUpdate(dir);
-		const status = await getReleaseStatus(dir);
+		const realm = Preferences.data.selectedRealm;
+		const status = await getReleaseStatus(dir, realm);
 		if (status !== 'update' && !(input?.force && status === 'play')) return;
 		if (await isGameRunning()) throw new Error('Close World of Warcraft before starting the update.');
 		try {
-			await migrateMados(dir, progress => { installation = progress; }, input?.force);
+			await migrateMados(dir, realm, progress => { installation = progress; }, input?.force);
 		} finally {
 			installation = undefined;
 		}
 	})),
-	play: publicProcedure.input(z.void()).mutation(async () => {
-		if (!isMadosRelease) return launchTestClient(getMadosDirectory);
-		const dir = await getMadosDirectory();
-		const status = await getReleaseStatus(dir);
-		if (status !== 'play' && status !== 'legacy') throw new Error('Complete the Mados update before playing.');
-		if (await isGameRunning()) throw new Error('World of Warcraft is already running.');
-		return launchTestClient(async () => dir, undefined, status === 'legacy');
-	})
+	play: publicProcedure.input(z.void()).mutation(() => launchTestClient(getMadosDirectory))
 });
