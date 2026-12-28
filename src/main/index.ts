@@ -189,14 +189,15 @@ async function createWindow() {
 
 	const { rememberPosition, windowPosition } = Preferences.data;
 
-	const defaultSize = isMadosLauncher ? { width: 450, height: 340 } : { width: 800, height: 600 };
+	const defaultSize = isMadosLauncher ? { width: 563, height: 403 } : { width: 800, height: 600 };
+	const minimumSize = isMadosLauncher ? { width: 450, height: 340 } : defaultSize;
 	const position = (rememberPosition && windowPosition) || defaultSize;
 
 	// Create the browser window.
 	const window = new BrowserWindow({
 		...position,
-		minWidth: defaultSize.width,
-		minHeight: defaultSize.height,
+		minWidth: minimumSize.width,
+		minHeight: minimumSize.height,
 		icon: windowIcon ?? icon,
 		frame: false,
 		title: isMadosLauncher ? 'Centurion' : isLocalTestLauncher ? localTestTitle : undefined,
