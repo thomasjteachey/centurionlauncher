@@ -14,7 +14,7 @@ import {
 	REALMS
 } from '~common/constants';
 import { getMainWindow } from '~main/index';
-import { hasMadosPatchUpdate, migrateMados, readInstallState, retireLegacyClientFiles, retireNativeUiAddons, retireLooseUi, retireBattlefieldMinimapOverride, syncRealmPack, type ReleaseProgress } from '~main/modules/madosRelease';
+import { hasMadosPatchUpdate, migrateMados, readInstallState, retireLegacyClientFiles, retireNativeUiAddons, retireLooseUi, retireBattlefieldMinimapOverride, syncRealmPacks, type ReleaseProgress } from '~main/modules/madosRelease';
 import { isGameRunning, trackGameProcess } from '~main/modules/updater';
 import Preferences from '~main/modules/preferences';
 import { hasMadosUpdate, installMadosUpdate, stageMadosUpdate } from '~main/modules/madosUpdate';
@@ -204,10 +204,10 @@ const launchTestClient = async (getDirectory: () => Promise<string>, packs?: str
 		}
 		if (isMadosRelease) {
 			const realm = REALMS[prefs.selectedRealm];
-			if (realm.madosPack && legacy) {
+			if (realm.madosPacks && legacy) {
 				throw new Error(realm.label + ' needs the Mados client, which this system cannot run. Choose another server.');
 			}
-			await syncRealmPack(dir, realm.madosPack);
+			await syncRealmPacks(dir, realm.madosPacks);
 		}
 		await prepareGameSettings(dir, prefs, packs !== undefined);
 

@@ -16,9 +16,10 @@ export const mpqPaths = [
 	...Array.from('2367ABKLOPZ', letter => 'Data/enUS/patch-enUS-' + letter + '.MPQ'),
 	...['all', 'original', 'players', 'stock'].map(name => 'CenturionOptions/ModelProfiles/' + name + '.MPQ'),
 	...['K', 'Y'].map(letter => 'CenturionOptions/DisabledGraphics/Data/patch-' + letter + '.MPQ'),
-	// A realm's own game data (REALMS[id].madosPack). The client does not read
-	// this folder: madosRelease.syncRealmPack loads the selected realm's archive.
-	'CenturionOptions/Realms/eternity.MPQ'
+	// A realm's own game data (REALMS[id].madosPacks). The client does not read
+	// this folder: madosRelease.syncRealmPacks loads the selected realm's archives.
+	'CenturionOptions/Realms/eternity.MPQ',
+	'CenturionOptions/Realms/eternity-world.MPQ'
 ];
 
 export const mpqPackages = new Map(mpqPaths.map(path => [posix.basename(path, '.MPQ'), path]));

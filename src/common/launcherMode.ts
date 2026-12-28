@@ -8,5 +8,5 @@ export const localTestTitle = isMadosLauncher ? 'Centurion Mados Test' : 'Centur
 // The realms offered outside dev mode. One with its own Mados data pack needs
 // the launcher that installs and loads that pack.
 export const publicRealmIds: readonly RealmId[] = PUBLIC_REALM_IDS.filter(
-	id => isMadosRelease || !REALMS[id].madosPack
+	id => isMadosRelease || !REALMS[id].madosPacks
 );

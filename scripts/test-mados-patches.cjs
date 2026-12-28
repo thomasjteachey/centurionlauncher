@@ -8,7 +8,7 @@ const { loadInstaller, publish, files, downloads } = require('./mados-patch-fixt
 async function run() {
     const fixture = await fs.mkdtemp(path.join(os.tmpdir(), 'centurion-patches-'));
     try {
-        const { mpqPaths, runtime, extras, hasMadosPatchUpdate, migrateMados, syncRealmPack } = await loadInstaller(fixture);
+        const { mpqPaths, runtime, extras, hasMadosPatchUpdate, migrateMados, syncRealmPacks } = await loadInstaller(fixture);
         const root = path.join(fixture, 'client');
         const write = async (file, data) => {
             const target = path.join(root, file);
@@ -65,31 +65,60 @@ async function run() {
         assert.equal(await read('WowClient64.exe'), 'new runtime');
         assert.equal(await pending(), false);
 
-        // A realm's data pack is loaded only while that realm is selected.
+        // A realm's data packs are loaded only while that realm is selected.
+        const packs = ['eternity', 'eternity-world'];
         const parked = 'CenturionOptions/Realms/eternity.MPQ';
+        const land = 'CenturionOptions/Realms/eternity-world.MPQ';
         const slot = 'Data/patch-{.MPQ';
-        const slotInfo = () => fs.stat(path.join(root, slot), {bigint: true});
-        assert.ok(mpqPaths.includes(parked));
-        await syncRealmPack(root);
+        const landSlot = 'Data/patch-}.MPQ';
+        const slotInfo = (name = slot) => fs.stat(path.join(root, name), {bigint: true});
+        assert.ok(mpqPaths.includes(parked) && mpqPaths.includes(land));
+        await syncRealmPacks(root);
         await assert.rejects(slotInfo(), {code: 'ENOENT'});
-        await syncRealmPack(root, 'eternity');
+        await syncRealmPacks(root, packs);
         assert.equal(await read(slot), parked);
+        assert.equal(await read(landSlot), land);
         const loaded = await slotInfo();
-        await syncRealmPack(root, 'eternity');
+        assert.equal(loaded.ino, (await fs.stat(path.join(root, parked), {bigint: true})).ino, 'the pack is not stored twice');
+        await syncRealmPacks(root, packs);
         assert.equal((await slotInfo()).ino, loaded.ino, 'an unchanged pack is not copied again');
         await new Promise(resolve => setTimeout(resolve, 20));
         await publish('eternity', [[parked, 'new realm data']], '1.00002');
         await update();
         assert.equal(await read(slot), parked, 'an update leaves the loaded copy for the next start');
         assert.equal(await pending(), false, 'the loaded copy is not a package file');
-        await syncRealmPack(root, 'eternity');
+        const landBefore = await slotInfo(landSlot);
+        await syncRealmPacks(root, packs);
         assert.equal(await read(slot), 'new realm data');
-        await syncRealmPack(root);
+        assert.equal((await slotInfo(landSlot)).ino, landBefore.ino, 'the other pack stays');
+        await syncRealmPacks(root, ['eternity']);
+        await assert.rejects(slotInfo(landSlot), {code: 'ENOENT'}, 'a realm with one pack does not keep the second');
+        await syncRealmPacks(root, packs);
+
+        // Without hard links the packs are copied.
+        await syncRealmPacks(root);
+        const { link } = fs;
+        fs.link = async () => { throw Object.assign(new Error('no links'), {code: 'EPERM'}); };
+        try {
+            await syncRealmPacks(root, packs);
+        } finally {
+            fs.link = link;
+        }
+        assert.equal(await read(slot), 'new realm data');
+        assert.equal(await read(landSlot), land);
+        const copied = await slotInfo();
+        assert.notEqual(copied.ino, (await fs.stat(path.join(root, parked), {bigint: true})).ino, 'a real copy');
+        await syncRealmPacks(root, packs);
+        assert.equal((await slotInfo()).ino, copied.ino, 'an unchanged copy is not made again');
+
+        await syncRealmPacks(root);
         await assert.rejects(slotInfo(), {code: 'ENOENT'});
+        await assert.rejects(slotInfo(landSlot), {code: 'ENOENT'});
         assert.equal(await read(parked), 'new realm data');
+        assert.equal(await read(land), land);
         await fs.unlink(path.join(root, parked));
-        await assert.rejects(syncRealmPack(root, 'eternity'), /Force Update/);
-        await assert.rejects(syncRealmPack(root, 'nowhere'), /Unknown realm data pack/);
+        await assert.rejects(syncRealmPacks(root, packs), /Force Update/);
+        await assert.rejects(syncRealmPacks(root, ['nowhere']), /Unknown realm data pack/);
         console.log('Verified migration, independent MPQ and runtime updates, unchanged files, corrupt downloads, retry and realm data packs.');
     } finally {
         await fs.rm(fixture, {recursive: true, force: true});
