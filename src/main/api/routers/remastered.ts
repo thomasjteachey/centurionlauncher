@@ -11,9 +11,7 @@ import {
 	DEFAULT_AZEROTHCORE_REALMLIST,
 	DEFAULT_REALMLIST,
 	FileMap,
-	REALMS,
-	REALM_IDS,
-	type RealmId
+	REALMS
 } from '~common/constants';
 import { getMainWindow } from '~main/index';
 import { hasMadosPatchUpdate, migrateMados, readInstallState, retireLegacyClientFiles, retireNativeUiAddons, retireLooseUi, retireBattlefieldMinimapOverride, syncRealmPacks, type ReleaseProgress } from '~main/modules/madosRelease';
@@ -171,7 +169,7 @@ const launchTestClient = async (getDirectory: () => Promise<string>, packs?: str
 		const prefs = Preferences.data;
 		let legacy = false;
 		if (isMadosRelease) {
-			const status = await getReleaseStatus(dir, prefs.selectedRealm);
+			const status = await getReleaseStatus(dir);
 			legacy = status === 'legacy';
 			if (status !== 'play' && !legacy) throw new Error('Complete the Mados update before playing.');
 			if (await isGameRunning()) throw new Error('World of Warcraft is already running.');
@@ -289,9 +287,9 @@ const changeMadosVersion = async <T>(action: (dir: string) => Promise<T>) => {
 
 let installation: ReleaseProgress | undefined;
 
-const getReleaseStatus = async (dir: string, realm: RealmId) => {
+const getReleaseStatus = async (dir: string) => {
 	const installed = await readInstallState(dir);
-	if (installed?.complete) return (await hasMadosPatchUpdate(dir, realm, installed)) ? 'update' : 'play';
+	if (installed?.complete) return (await hasMadosPatchUpdate(dir, installed)) ? 'update' : 'play';
 	if (installed) return 'update';
 	if (!(await canRenderMados()) || await configuredLocale(dir) !== 'enus') {
 		return (await fs.pathExists(join(dir, 'WoW.exe'))) ? 'legacy' : 'unsupported';
@@ -301,14 +299,13 @@ const getReleaseStatus = async (dir: string, realm: RealmId) => {
 
 export const madosRouter = createTRPCRouter({
 	status: publicProcedure.input(z.object({
-		clientDir: z.string().optional(),
-		selectedRealm: z.enum(REALM_IDS)
-	})).query(async ({ input }) => {
+		clientDir: z.string().optional()
+	})).query(async () => {
 		if (!isMadosLauncher) return 'missing';
 		const dir = getMadosClientDir();
 		if (!dir || !(await isMadosClientDir(dir))) return 'missing';
 		const root = await fs.realpath(dir);
-		return isMadosRelease ? getReleaseStatus(root, input.selectedRealm) :
+		return isMadosRelease ? getReleaseStatus(root) :
 			(await hasMadosUpdate(root)) ? 'update' : 'play';
 	}),
 	progress: publicProcedure.query(() => installation),
@@ -319,12 +316,11 @@ export const madosRouter = createTRPCRouter({
 		})),
 	update: publicProcedure.input(z.object({ force: z.boolean() }).optional()).mutation(({ input }) => changeMadosVersion(async dir => {
 		if (!isMadosRelease) return installMadosUpdate(dir);
-		const realm = Preferences.data.selectedRealm;
-		const status = await getReleaseStatus(dir, realm);
+		const status = await getReleaseStatus(dir);
 		if (status !== 'update' && !(input?.force && status === 'play')) return;
 		if (await isGameRunning()) throw new Error('Close World of Warcraft before starting the update.');
 		try {
-			await migrateMados(dir, realm, progress => { installation = progress; }, input?.force);
+			await migrateMados(dir, progress => { installation = progress; }, input?.force);
 		} finally {
 			installation = undefined;
 		}

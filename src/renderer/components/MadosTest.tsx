@@ -3,12 +3,11 @@ import { useState } from 'react';
 
 import { api } from '~renderer/utils/api';
 import RealmSwitch from './RealmSwitch';
-import { DEFAULT_REALM_ID, type RealmId } from '~common/constants';
 import { isMadosRelease } from '~common/launcherMode';
 
-const MadosTest = ({ clientDir, selectedRealm = DEFAULT_REALM_ID }: { clientDir?: string; selectedRealm?: RealmId }) => {
+const MadosTest = ({ clientDir }: { clientDir?: string }) => {
 	const utils = api.useContext();
-	const status = api.mados.status.useQuery({ clientDir, selectedRealm }, {
+	const status = api.mados.status.useQuery({ clientDir }, {
 		refetchOnMount: 'always',
 		refetchOnWindowFocus: 'always'
 	});

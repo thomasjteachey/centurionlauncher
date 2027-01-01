@@ -72,9 +72,9 @@ export const REALMS: Record<
 		realmlistType: 'trinitycore' | 'azerothcore';
 		/**
 		 * The Mados packages (madosPatches.mpqPaths) holding this realm's own game
-		 * data, a later one outranking an earlier one. The launcher loads them into
-		 * the client only while the realm is selected (madosRelease.syncRealmPacks),
-		 * so the 3.3.5 client and the legacy launcher cannot play the realm.
+		 * data, a later one outranking an earlier one. Every Mados player gets them,
+		 * whatever realm is selected: the client changes realms while it runs. So
+		 * the 3.3.5 client and the legacy launcher cannot play the realm.
 		 */
 		madosPacks?: readonly string[];
 	}

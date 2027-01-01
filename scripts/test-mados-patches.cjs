@@ -16,18 +16,20 @@ async function run() {
             await fs.writeFile(target, data);
         };
         const read = file => fs.readFile(path.join(root, file), 'utf8');
-        const update = (realm = 'centurion', force = false) => migrateMados(root, realm, () => {}, force);
-        const pending = (realm = 'centurion') => hasMadosPatchUpdate(root, realm);
+        const update = (force = false) => migrateMados(root, () => {}, force);
+        const pending = () => hasMadosPatchUpdate(root);
         const receipt = '.launcher/mados-install.json';
         const patch = 'Data/enUS/patch-enUS-A.MPQ';
         const name = 'patch-enUS-A';
+        // An installation from before every player got Eternity's packs.
         for (const file of [...mpqPaths, ...runtime, ...extras]) {
             if (!file.startsWith('CenturionOptions/Realms/')) await write(file, file);
         }
         await write(receipt, JSON.stringify({release: '1.2.36', complete: true, nativeUiMigrated: true}));
         await write(patch, 'x'.repeat(patch.length));
         await update();
-        assert.deepEqual(downloads.splice(0), [name + '.zip'], 'migration reuses matching files');
+        assert.deepEqual(downloads.splice(0).sort(), ['eternity-world.zip', 'eternity.zip', name + '.zip'],
+            'migration reuses matching files and brings every realm\'s packs');
         assert.equal(await read(patch), patch);
         assert.equal(await pending(), false);
         await update();
@@ -67,7 +69,7 @@ async function run() {
         assert.equal(await read('WowClient64.exe'), 'new runtime');
         assert.equal(await pending(), false);
 
-        // A realm's data packs are loaded only while that realm is selected.
+        // Every realm's data packs are installed; the slots in Data are for the selected one.
         const packs = ['eternity', 'eternity-world'];
         const parked = 'CenturionOptions/Realms/eternity.MPQ';
         const land = 'CenturionOptions/Realms/eternity-world.MPQ';
@@ -76,30 +78,29 @@ async function run() {
         const slotInfo = (name = slot) => fs.stat(path.join(root, name), {bigint: true});
         assert.ok(mpqPaths.includes(parked) && mpqPaths.includes(land));
         const installed = async () => JSON.parse(await read(receipt)).versions;
-        assert.equal((await installed()).eternity, undefined);
+        assert.equal((await installed()).eternity, '1.00001');
         const index = files.get('versions.json');
         const incomplete = JSON.parse(index);
         delete incomplete['eternity-world'];
         files.set('versions.json', JSON.stringify(incomplete));
-        assert.equal(await pending(), false, 'Centurion works without a published Eternity pack');
-        await assert.rejects(pending('eternity'), /Invalid patch version for eternity-world/);
+        await assert.rejects(pending(), /Invalid patch version for eternity-world/);
         files.set('versions.json', index);
-        assert.deepEqual(await Promise.all([pending(), pending('eternity')]), [false, true]);
-        await update('centurion', true);
-        assert.deepEqual(downloads, [], 'Force Update skips unselected packs');
-        await assert.rejects(read(parked), {code: 'ENOENT'});
-        await assert.rejects(read(land), {code: 'ENOENT'});
+        assert.deepEqual(await Promise.all([pending(), pending()]), [false, false]);
+        await update(true);
+        assert.deepEqual(downloads, [], 'Force Update reuses matching packs');
 
+        // An interrupted realm download starts again with the pack that failed.
+        await fs.unlink(path.join(root, parked));
+        await fs.unlink(path.join(root, land));
         const worldZip = files.get('eternity-world.zip');
         files.set('eternity-world.zip', Buffer.alloc(worldZip.length));
-        await assert.rejects(update('eternity'));
-        assert.equal(await pending(), false, 'failed realm-only download leaves Centurion playable');
-        assert.equal(await pending('eternity'), true);
+        await assert.rejects(update());
+        assert.equal(await pending(), true);
         files.set('eternity-world.zip', worldZip);
         downloads.length = 0;
-        await update('eternity');
+        await update();
         assert.deepEqual(downloads.splice(0), ['eternity-world.zip'], 'reuse the first verified pack');
-        assert.equal(await pending('eternity'), false);
+        assert.equal(await pending(), false);
         await syncRealmPacks(root);
         await assert.rejects(slotInfo(), {code: 'ENOENT'});
         await syncRealmPacks(root, packs);
@@ -111,18 +112,13 @@ async function run() {
         assert.equal((await slotInfo()).ino, loaded.ino, 'an unchanged pack is not copied again');
         await new Promise(resolve => setTimeout(resolve, 20));
         await publish('eternity', [[parked, 'new realm data']], '1.00002');
-        assert.equal(await pending(), false, 'an Eternity change does not prompt Centurion');
-        assert.equal(await pending('eternity'), true);
-        await publish(name, [[patch, 'shared update']], '1.00004');
+        assert.equal(await pending(), true, 'an Eternity change is an update for everybody');
         await update();
-        assert.deepEqual(downloads.splice(0), [name + '.zip']);
-        assert.equal((await installed()).eternity, '1.00001', 'the parked version is preserved');
-        assert.equal(await read(parked), parked);
-        assert.equal(await pending('eternity'), true);
-        await update('eternity');
         assert.deepEqual(downloads.splice(0), ['eternity.zip']);
+        assert.equal((await installed()).eternity, '1.00002');
+        assert.equal(await read(parked), 'new realm data');
         assert.equal(await read(slot), parked, 'an update leaves the loaded copy for the next start');
-        assert.equal(await pending('eternity'), false, 'the loaded copy is not a package file');
+        assert.equal(await pending(), false, 'the loaded copy is not a package file');
         const landBefore = await slotInfo(landSlot);
         await syncRealmPacks(root, packs);
         assert.equal(await read(slot), 'new realm data');
@@ -153,8 +149,7 @@ async function run() {
         assert.equal(await read(parked), 'new realm data');
         assert.equal(await read(land), land);
         await fs.unlink(path.join(root, parked));
-        assert.equal(await pending(), false);
-        assert.equal(await pending('eternity'), true, 'only Eternity needs its missing pack restored');
+        assert.equal(await pending(), true, 'a missing realm pack must be restored');
         await assert.rejects(syncRealmPacks(root, packs), /Force Update/);
         await assert.rejects(syncRealmPacks(root, ['nowhere']), /Unknown realm data pack/);
         console.log('Verified migration, independent MPQ and runtime updates, unchanged files, corrupt downloads, retry and realm data packs.');

@@ -7,7 +7,7 @@ import { pipeline } from 'node:stream/promises';
 import fs from 'fs-extra';
 import yauzl from 'yauzl-promise';
 
-import { activeRemasteredPacks, FileMap, type RealmId } from '~common/constants';
+import { activeRemasteredPacks, FileMap } from '~common/constants';
 
 import resumableFetch from './resumableFetch';
 import { RETIRED_DLL_SHA256, RETIRED_PATCHES } from './retiredPatchFiles';
@@ -206,10 +206,10 @@ async function changedPackages(root: string, installed: InstallState | undefined
 	return changed;
 }
 
-export async function hasMadosPatchUpdate(root: string, realm: RealmId, installed?: InstallState) {
+export async function hasMadosPatchUpdate(root: string, installed?: InstallState) {
 	const state = installed ?? await readInstallState(root);
 	if (!state?.complete || !state.versions || !(await fs.pathExists(join(root, markerName)))) return true;
-	return (await changedPackages(root, state, await patchVersions(realm))).size !== 0;
+	return (await changedPackages(root, state, await patchVersions())).size !== 0;
 }
 
 type Report = (progress: ReleaseProgress) => void;
@@ -448,8 +448,8 @@ const realmSlots = ['Data/patch-{.MPQ', 'Data/patch-}.MPQ'];
 /**
  * Loads a realm's data packs (packages parked outside Data, see mpqPaths) into
  * the client, or takes the last ones out when the realm has none. Runs before
- * every start: the packs replace spell and talent data, so no other realm may
- * be played with them loaded.
+ * every start, for clients that only know these slots. Newer ones open the
+ * parked packages themselves, pass over the slots and change realms in game.
  */
 export async function syncRealmPacks(root: string, packs: readonly string[] = []) {
 	const paths = new InstallPaths(await fs.realpath(root));
@@ -563,9 +563,9 @@ async function finishInstall(paths: InstallPaths, kept: Set<string>, migrated: b
 	}
 }
 
-export async function migrateMados(root: string, realm: RealmId, report: Report, force = false) {
+export async function migrateMados(root: string, report: Report, force = false) {
 	report({ done: 0, total: 0, phase: 'Checking game patches' });
-	const versions = await patchVersions(realm);
+	const versions = await patchVersions();
 	const paths = new InstallPaths(await fs.realpath(root));
 	const receipt = await paths.file(stateName);
 	const state: InstallState | undefined = await readInstallState(paths.root);
@@ -579,8 +579,8 @@ export async function migrateMados(root: string, realm: RealmId, report: Report,
 	const cache = fullCheck ? new Map<string, string>()
 		: parseVerificationCache(await readOptional(() => fs.readJson(cacheFile, { throws: false }), undefined));
 	const verified = new VerifiedFiles(cache);
-	// An interrupted shared update blocks every realm. For a realm-only
-	// download, mark just those packs pending so other realms can still play.
+	// An interrupted shared update has every file checked again. A realm's packs
+	// are gigabytes and nothing else depends on them: mark just those pending.
 	const previous = { ...state?.versions };
 	let sharedComplete = !!state?.complete && changed.size > 0;
 	for (const name of changed) {
@@ -609,7 +609,6 @@ export async function migrateMados(root: string, realm: RealmId, report: Report,
 		await fs.remove(stage);
 	}
 	await verified.save(cacheFile, fullCheck);
-	// Keep other realms at their last installed versions until selected.
 	await writeText(receipt, JSON.stringify({
 		versions: { ...previous, ...versions }, complete: true, uiRepairVersion: 1
 	} satisfies InstallState));

@@ -1,7 +1,7 @@
 import { Agent } from 'node:https';
 import { posix } from 'node:path';
 
-import { DEFAULT_LAUNCHER_UPDATE_URL, REALMS, type RealmId } from '~common/constants';
+import { DEFAULT_LAUNCHER_UPDATE_URL, REALMS } from '~common/constants';
 
 import updateFetch from './updateFetch';
 
@@ -17,8 +17,8 @@ export const mpqPaths = [
 	...Array.from('2367ABKLOPZ', letter => 'Data/enUS/patch-enUS-' + letter + '.MPQ'),
 	...['all', 'original', 'players', 'stock'].map(name => 'CenturionOptions/ModelProfiles/' + name + '.MPQ'),
 	...['K', 'Y'].map(letter => 'CenturionOptions/DisabledGraphics/Data/patch-' + letter + '.MPQ'),
-	// A realm's own game data (REALMS[id].madosPacks). The client does not read
-	// this folder: madosRelease.syncRealmPacks loads the selected realm's archives.
+	// A realm's own game data (REALMS[id].madosPacks). Every player gets it: the
+	// client opens this folder itself and changes realms while it runs.
 	...Array.from(realmPackages, name => 'CenturionOptions/Realms/' + name + '.MPQ')
 ];
 
@@ -49,18 +49,15 @@ async function readPatchText(file: string, version?: string, maxBytes = 8 * 1024
 	return (await response.text()).trim();
 }
 
-// Share the index request, but select and validate packages separately for
-// each caller. The dropdown can change while a status check is in flight.
+// Share the index request between callers.
 let pending: Promise<unknown> | undefined;
-export async function patchVersions(realm: RealmId): Promise<Versions> {
+export async function patchVersions(): Promise<Versions> {
 	pending ??= readPatchText('versions.json', undefined, 64 * 1024)
 		.then(text => JSON.parse(text))
 		.finally(() => { pending = undefined; });
 	const index = await pending;
-	const packs = REALMS[realm].madosPacks;
 	const versions: Versions = {};
 	for (const name of [...mpqPackages.keys(), 'extras', 'runtime']) {
-		if (realmPackages.has(name) && !packs?.includes(name)) continue;
 		const version = (index as Partial<Versions>)?.[name];
 		if (typeof version !== 'string' || !/^\d+\.\d{5}$/.test(version)) {
 			throw new Error('Invalid patch version for ' + name + '.');

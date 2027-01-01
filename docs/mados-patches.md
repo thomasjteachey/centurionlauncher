@@ -5,11 +5,12 @@ it refreshes status and again before Play. From 1.2.41 it reads all package
 versions from one file, `versions.json`, instead of one `.version` per
 package; the publisher keeps writing both, so older launchers still work. The first update checks the player's
 installed files against the published hashes and reuses matches. Later
-updates check the package versions and fetch changed ZIPs. The realm dropdown
-controls which packages are required for Play, Update Game and Force Update.
-Centurion uses the shared files. Eternity also needs `eternity` and
-`eternity-world`. Switching back to Centurion leaves those packs cached at
-their installed versions until Eternity is selected again. Launcher self-update still uses
+updates check the package versions and fetch changed ZIPs. Every player needs every package,
+Eternity's `eternity` and `eternity-world` too, whatever the realm dropdown
+says: the client opens them from `CenturionOptions/Realms/` and changes realms
+while it runs. The dropdown only sets the realm the game starts on. At Play the
+launcher still links the selected realm's packs into `Data` for clients older
+than that. Launcher self-update still uses
 `centurionlauncher.version` and `centurionlauncher.zip`.
 
 ## Publish a game change

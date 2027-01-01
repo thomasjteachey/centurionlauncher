@@ -31,8 +31,7 @@ const App = () => {
 					</div>
 
 					{isMadosLauncher ? (
-						<MadosTest key={JSON.stringify([preferences?.clientDir, preferences?.selectedRealm])}
-							clientDir={preferences?.clientDir} selectedRealm={preferences?.selectedRealm} />
+						<MadosTest key={preferences?.clientDir} clientDir={preferences?.clientDir} />
 					) : remasteredTest ? (
 						<RemasteredTest key={preferences?.clientDir} clientDir={preferences?.clientDir} />
 					) : (
