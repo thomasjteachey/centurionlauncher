@@ -5,12 +5,15 @@ directories:
   output: dist-mados-release
 extraMetadata:
   main: out-mados-release/main/index.js
-  version: 1.2.45
+  version: 1.2.47
 files:
   - out-mados-release/**/*
 extraResources:
   - from: release-tools/mados-vulkan-probe.exe
     to: mados-vulkan-probe.exe
+  # Filled by scripts/prepare-downlevel.cjs: what Windows 7 and 8 can lack.
+  - from: release-tools/downlevel
+    to: downlevel
 npmRebuild: false
 electronLanguages: en
 win:

@@ -25,8 +25,9 @@ launcher process to exit, replaces the old portable executable, and reopens it. 
 
 ## Publishing a release
 
-1. Run `npm run dist` on Windows.
-2. Upload the generated `dist/centurionlauncher.zip` to the downloads directory.
+1. Set the version in `electron-builder.mados.release.yml` and run
+   `npm run dist:mados-release` on Windows.
+2. Upload the generated `dist-mados-release/centurionlauncher.zip` to the downloads directory.
 3. After the ZIP is in place, edit the server's `centurionlauncher.version` to the
    version number you want to publish. Changing this file announces the release to
    existing launchers.
@@ -52,25 +53,20 @@ published in `centurionlauncher.version`. The Windows replacement helper records
 published server version automatically, but a manually replaced executable relies on
 its embedded package version.
 
-## Legacy build (Windows 7, 8, 8.1)
+## Windows 7, 8 and 8.1
 
-Electron 23 and newer cannot start on Windows 7/8/8.1: the main launcher fails with
-"The procedure entry point DiscardVirtualMemory could not be located". The legacy build
-is the same source on Electron 22, the last version that supports those systems.
+One launcher covers Windows 7 and newer. It stays on Electron 22, the last version that
+starts on Windows 7, 8 and 8.1; from Electron 23 on the launcher fails there with "The
+procedure entry point DiscardVirtualMemory could not be located".
+`scripts/prepare-downlevel.cjs` stops the build if Electron is moved off 22, and packs the
+two system libraries the game client can lack there.
 
-```text
-npm run dist:legacy      -> dist-legacy/centurionlauncher-legacy.zip
-```
+The self-update scripts (`src/main/modules/launcherUpdateScript.ts`) must work in
+PowerShell 2.0, which is what Windows 7 has. `scripts/test-launcher-update.cjs` runs them
+under it. Both checks are part of `npm run dist:mados-release`.
 
-It builds in `.legacy-build/` (its own node_modules), so the main build is untouched.
-The legacy launcher updates itself from its own pair of files and never pulls the main
-build, which would not start on the player's system:
-
-```text
-https://centurionpvp.com/downloads/centurionlauncher-legacy.version
-https://centurionpvp.com/downloads/centurionlauncher-legacy.zip
-```
-
-Publish it the same way as the main build: upload the ZIP first, then write the version
-number into `centurionlauncher-legacy.version`. Rebuild and republish it whenever a main
-release matters to players on old Windows.
+Until 1.2.45 those systems had a launcher of their own, which updates itself from
+`centurionlauncher-legacy.version` and `centurionlauncher-legacy.zip`. Keep both files on
+the server: from 1.2.47 on they hold a copy of the main ZIP, so an old legacy launcher
+replaces itself with the main one and follows the main files from then on. They need no
+new copy with later releases.

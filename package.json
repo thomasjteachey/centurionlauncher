@@ -14,15 +14,15 @@
 		"build:mados": "electron-vite build --mode mados-test --outDir out-mados",
 		"build:mados-release": "electron-vite build --mode mados-release --outDir out-mados-release",
 		"test:mados-cleanup": "node scripts/test-mados-cleanup.cjs",
-		"predist:mados-release": "npm run test:mados-cleanup",
+		"predist:mados-release": "node scripts/prepare-downlevel.cjs && node scripts/test-downlevel-runtime.cjs && node scripts/test-launcher-update.cjs && npm run test:mados-cleanup",
 		"dist:mados-release": "npm run build:mados-release && electron-builder --config electron-builder.mados.release.yml --publish never",
+		"postdist:mados-release": "powershell -NoProfile -Command \"Compress-Archive -Force -LiteralPath dist-mados-release/CenturionLauncher.exe -DestinationPath dist-mados-release/centurionlauncher.zip\"",
 		"dist:mados": "npm run build:mados && electron-builder --config electron-builder.mados.yml --publish never",
 		"build:remastered-test": "electron-vite build --mode remastered-test",
 		"clean:dist": "node -e \"require('fs').rmSync('dist', { recursive: true, force: true })\"",
 		"pack": "electron-builder --config",
 		"package:download": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/create-download-zip.ps1",
-		"dist": "npm run clean:dist && tsc && npm run build && npm run pack && npm run package:download",
-		"dist:legacy": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-legacy.ps1"
+		"dist": "npm run clean:dist && tsc && npm run build && npm run pack && npm run package:download"
 	},
 	"dependencies": {
 		"@electron-toolkit/preload": "^1.0.3",
@@ -59,7 +59,7 @@
 		"@typescript-eslint/parser": "^5.62.0",
 		"@vitejs/plugin-react": "^3.1.0",
 		"autoprefixer": "^10.4.16",
-		"electron": "^27.0.4",
+		"electron": "22.3.27",
 		"electron-builder": "^24.6.4",
 		"electron-vite": "^1.0.28",
 		"eslint": "^8.53.0",
