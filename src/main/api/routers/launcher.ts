@@ -41,7 +41,8 @@ export const launcherRouter = createTRPCRouter({
 		try {
 			gameProcess = spawn(clientPath, {
 				cwd: clientDir,
-				detached: !reopenLauncher,
+				// Always detached: Windows ends a child that is not together with the launcher, so closing it closed the game.
+				detached: true,
 				env
 			});
 			await new Promise<void>((resolve, reject) => {

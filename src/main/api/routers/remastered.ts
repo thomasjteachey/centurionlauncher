@@ -221,7 +221,8 @@ const launchTestClient = async (getDirectory: () => Promise<string>, packs?: str
 		const game = spawn(join(dir, legacy ? 'WoW.exe' : 'WowClient64.exe'), {
 			cwd: dir,
 			env,
-			detached: !prefs.reopenLauncher,
+			// Always detached: Windows ends a child that is not together with the launcher, so closing it closed the game.
+			detached: true,
 			stdio: 'ignore'
 		});
 		await new Promise<void>((resolve, reject) => {
